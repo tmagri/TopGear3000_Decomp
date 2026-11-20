@@ -34,10 +34,18 @@ check_baserom:
 	@$(PYTHON) $(TOOLS_DIR)/verify_rom.py
 
 # -------------------------------------------------------
+# Ensure baserom is split into bank chunks for assembly
+split_baserom: check_baserom
+	@if [ ! -d "baserom/banks" ] || [ ! -f "baserom/banks/bank1F.bin" ]; then \
+		echo "Splitting baserom into banks..."; \
+		$(PYTHON) $(TOOLS_DIR)/split_rom.py; \
+	fi
+
+# -------------------------------------------------------
 # Assemble the recompiled ROM using asar
-$(OUTPUT): $(SRC_DIR)/main.asm check_baserom
+$(OUTPUT): $(SRC_DIR)/main.asm check_baserom split_baserom
 	@mkdir -p $(BUILD_DIR)
-	$(ASAR) --no-title-check $(SRC_DIR)/main.asm $(OUTPUT)
+	$(ASAR) --no-title-check -I. $(SRC_DIR)/main.asm $(OUTPUT)
 	@echo "Build complete: $(OUTPUT)"
 
 # -------------------------------------------------------
