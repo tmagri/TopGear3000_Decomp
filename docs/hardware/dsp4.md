@@ -17,12 +17,23 @@
 
 ## 2. Register Interface
 
-| Address | Direction | Description |
-|---|---|---|
-| `$00:$3000` | S-CPU → DSP-4 (write) | Data Register Write Port (Command Opcode / Parameters) |
-| `$00:$3001` | DSP-4 → S-CPU (read)  | Data Register Read Port (Output Results) |
-| `$00:$3002` | S-CPU reads           | Status Register (`SR`): **Bit 7 = 1** indicates DSP-4 is busy |
-| `$30:$8000` | S-CPU reads           | Hardware Ready / Expansion Handshake Port |
+> **Corrected by full-ROM static analysis (2026-11-20).** Earlier revisions of this
+> document (and `agents.md`) claimed a byte-port at `$00:$3000-$3FFF`. No instruction
+> in the ROM accesses that window. The game talks to the DSP-4 exclusively through
+> **long-addressed word access to `$30:$8000`**:
+
+| Address | Direction | Width | Description |
+|---|---|---|---|
+| `$30:$8000` | S-CPU → DSP-4 (write) | **16-bit word** (`STA.l $308000` with M=16) | Feeds the command/parameter byte stream (2 bytes per write) |
+| `$30:$8000` | DSP-4 → S-CPU (read)  | **16-bit word** (`LDA.l $308000` with M=16) | Pulls the next two result bytes from the output queue |
+
+* With M=8 the same port moves a single byte per access; the game consistently
+  uses 16-bit accesses, so one `STA`/`LDA` = one word.
+* There is **no polled status register** in the ROM. Between the parameter
+  writes and the result reads the game simply executes `NOP NOP` — the
+  uPD77C25 is fast enough to answer within those cycles for the commands used.
+* The boot handshake polls the same address (`CMP.l $308000`, see §3A) and
+  verifies the port returns `$FFFF` 256 times consecutively.
 
 ---
 
@@ -49,12 +60,42 @@ Before starting the game engine, the boot routine performs an expansion handshak
     JSR $89DB                   ; Launch main game loop
 ```
 
-### B. Command Protocol & Polling Pattern
-To send commands to the DSP-4:
-1. Poll Status Register (`BIT $3002`) until bit 7 is clear.
-2. Write the 16-bit command opcode (`$0000`–`$0007`) to `$3000`.
-3. Sequentially write each parameter word to `$3000`, polling between writes.
-4. Sequentially read result words from `$3001`, polling between reads.
+### B. Command Protocol (verified against `bank01` helper, `$01:$8951`)
+Word-wide writes to `$30:$8000` append to the DSP-4 command stream; word-wide
+reads pop the result queue. Verified example — the game's **OP00 multiply**:
+
+```asm
+    LDA #$0000
+    STA.l $308000               ; command word $0000 (OP00: 16x16 multiply)
+    LDA $18 : ASL
+    STA.l $308000               ; multiplier (ASL: 1.15.0 -> 1.15.16 convention)
+    LDA $1C
+    STA.l $308000               ; multiplicand
+    NOP : NOP                   ; settle time (no status polling)
+    LDA.l $308000               ; product low word
+    LDA.l $308000               ; product high word
+```
+
+This byte stream is exactly what the Snes9x DSP-4 HLE (`tools/dsp4_reference.cpp`)
+models, so the golden vectors in `build/dsp4_vectors/` are a valid oracle for
+replacing these calls with pure 65816 math (Phase 1).
+
+### C. Driver Site Inventory (all `$308000` accesses, full-ROM scan)
+
+| Bank | Address range | Accesses | Role |
+|---|---|---|---|
+| `$00` | `$8088-$8091` | 2 | Boot handshake (§A) |
+| `$01` | `$8956-$899E` | 10 | Inline OP00 multiply helpers (§B) |
+| `$01` | `$E004-$E04C`, `$E54F-$E756` | 31 | Track/camera math calls |
+| `$01` | `$F896-$FDE0` | 68 | **Main gameplay math driver** |
+| `$02` | `$8FFC-$F8E1` | 340 | **Bulk of DSP-4 command builders** (projection/curve) |
+| `$03` | `$ECBC-$FE47` | 70 | Multi-player / split-screen math |
+| `$04` | `$A568-$A57D` | 5 | Isolated call |
+| `$05` | `$BF91-$CD9D` | 105 | Object/sprite projection |
+| `$07` | `$9190`, `$A14C` | 2 | Isolated calls |
+
+(The `$00:$3000-$3FFF` window listed in the game's own header docs is **not**
+used by any code path — do not chase false positives there.)
 
 ---
 

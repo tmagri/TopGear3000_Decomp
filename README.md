@@ -45,9 +45,12 @@ The long-term goal is a fully annotated, buildable 65816 assembly source that:
 
 | CPU Address | Description |
 |---|---|
-| `$00:$3000` | DSP-4 Data Register (DR) — write command/data |
-| `$00:$3001` | DSP-4 Data Register (DR) — read result |
-| `$00:$3002`–`$3FFF` | DSP-4 Status / Mirror region |
+| `$30:$8000` | DSP-4 Data Register — word-wide write (commands/params) and read (results), accessed with long addressing (`STA.l $308000`) |
+
+> Verified by full-ROM scan: every DSP-4 access in the game is `STA.l`/`LDA.l`/`CMP.l $308000`
+> (~630 sites across banks `$00`/`$01`/`$02`/`$03`/`$05`). The `$00:$3000-$3FFF` window
+> sometimes quoted for DSP-4 carts is **not used** by this game. See
+> [docs/hardware/dsp4.md](docs/hardware/dsp4.md) and [reference/dsp4_protocol.md](reference/dsp4_protocol.md).
 
 ---
 

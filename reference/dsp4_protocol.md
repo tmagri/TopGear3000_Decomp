@@ -1,107 +1,77 @@
 # DSP-4 Protocol Reference — Top Gear 3000
 
-> The NEC uPD7725 DSP-4 is the **only** SNES coprocessor used exclusively by one game.
-> This document details the full I/O protocol as understood from reverse engineering.
+> The NEC uPD77C25 DSP-4 is the **only** SNES coprocessor used exclusively by one game.
+> This document details the I/O protocol as verified against the ROM disassembly
+> and the Snes9x DSP-4 HLE reference (`tools/dsp4_reference.cpp`).
 
 ## Hardware Interface
 
-The DSP-4 appears in the CPU address space at:
+> **Corrected 2026-11-20.** The DSP-4 is **not** accessed via `$00:$3000-$3FFF`
+> (an earlier revision of this doc claimed that; no ROM code touches that window).
 
-| Address | Direction | Description |
-|---|---|---|
-| `$00:$3000` | SNES → DSP-4 (write) | Data Register write port |
-| `$00:$3001` | DSP-4 → SNES (read) | Data Register read port |
-| `$00:$3002` | SNES reads | Status Register (SR): **bit 7 = 1** means busy/not-ready |
+The game communicates through a single word-wide register with long addressing:
 
-The CPU must **poll SR** between every write and before every read. Never read DR while SR bit 7 is set.
+| Address | Direction | Width | Description |
+|---|---|---|---|
+| `$30:$8000` | SNES → DSP-4 (write) | 16-bit word | Appends 2 bytes to the command stream |
+| `$30:$8000` | DSP-4 → SNES (read)  | 16-bit word | Pops 2 bytes from the result queue |
+
+There is no polled status register in the game code — between parameter writes
+and result reads the game executes `NOP NOP` and expects the result to be ready.
 
 ## Communication Protocol
 
 ```
-1. SNES writes opcode word to $3000
-2. SNES polls $3002 until bit 7 = 0 (DSP ready)
-3. SNES writes parameter word to $3000
-4. SNES polls $3002 until bit 7 = 0
-5. ... (repeat 3-4 for all params)
-6. SNES reads result word from $3001
-7. SNES polls $3002 until bit 7 = 0
-8. ... (repeat 6-7 for all result words)
+1. SNES writes 16-bit opcode word to $308000        (M=16: one STA = 2 bytes)
+2. SNES writes parameter words to $308000
+3. NOP NOP  (settle)
+4. SNES reads result words from $308000
 ```
 
-**Key observation:** The polling pattern `BIT $3000 / BMI .loop` appears at file offset `$094FE7`.
+The DSP-4 command interpreter (per the HLE) treats the write stream as:
+first byte = opcode low, second byte = opcode high, then `in_count` parameter
+bytes. Reading past the output queue returns `$FF`.
 
-## Command Set
+## Verified Command Set (from Snes9x DSP-4 HLE)
 
-### OP00 — Horizon / Split Point Calculation
-
-Used to determine where the horizon sits vertically and where the road split begins.
-
-| Step | Direction | Data |
+| Opcode | Phase-1 input size | Function |
 |---|---|---|
-| 1 | SNES→DSP | Opcode `$0000` |
-| 2 | SNES→DSP | Viewport Y position (signed 16-bit) |
-| 3 | SNES→DSP | X center offset |
-| 4 | SNES→DSP | Viewing angle (fixed-point) |
-| 5 | DSP→SNES | Horizon line Y (screen coordinate) |
-| 6 | DSP→SNES | Split X position |
+| `$0000` | 4 | 16×16 signed multiply (1.15 fixed-point), 4-byte product out |
+| `$0001` | 44 | Single-player track projection (raster loop; multi-phase) |
+| `$0003` | 0 | Single-player selection screen (OAM row state reset) |
+| `$0005` | 0 | Clear OAM index/attr state |
+| `$0006` | 0 | Transfer 16-word OAM attribute table (32 bytes out) |
+| `$0007` | 34 | Single-player track turnoff projection |
+| `$0008` | 90 | Solid polygon projection |
+| `$0009` | 14 | Sprite projection |
+| `$000A` | 6 | Multi-player polygon core |
+| `$000B` | 6 | Multi-player clip mode |
+| `$000D` | 42 | Multi-player track projection |
+| `$000E` | 0 | Multi-player selection screen |
+| `$000F` | 46 | Single-player track projection with lighting |
+| `$0010` | 36 | Single-player turnoff projection with lighting |
+| `$0011` | 8 | Horizontal mapping (screen-width nibble packing) |
 
-### OP01 — Vehicle / Object Projection
+Notes:
+* `$0002` and `$0004` are **not implemented** by the DSP-4 firmware (unknown/
+  unused; writes of these opcodes are ignored and the DSP waits for a new one).
+* The big projection ops (`$0001`/`$0007`/`$000D`/`$000F`/`$0010`) consume
+  additional parameter words *inside* their raster loop — the `in_count` above
+  is only the first phase. Exact phase boundaries are visible in the game's
+  driver code (bank `$02` clusters below).
+* Golden vectors for the self-contained ops live in `build/dsp4_vectors/`
+  (regenerate with `make dsp4-vectors`).
 
-Projects a 3D world-space coordinate to 2D screen space.
+## Verified Access Sites in ROM (full-ROM `$308000` scan)
 
-| Step | Direction | Data |
+| CPU Address | Instruction | Context |
 |---|---|---|
-| 1 | SNES→DSP | Opcode `$0001` |
-| 2 | SNES→DSP | World X (signed 16-bit) |
-| 3 | SNES→DSP | World Z (depth) |
-| 4 | SNES→DSP | Camera height Y |
-| 5 | SNES→DSP | Camera yaw angle |
-| 6 | DSP→SNES | Screen X |
-| 7 | DSP→SNES | Screen Y |
-| 8 | DSP→SNES | Scale factor |
+| `$00:$8088` | `CMP.l $308000` | Boot hardware handshake (expects `$FFFF` ×256) |
+| `$01:$8954` | `STA.l $308000` | Inline OP00 multiply helper (see docs/hardware/dsp4.md §B) |
+| `$02:$8FFC-$F8E1` | — | **Bulk of DSP-4 command builders** (~340 accesses) |
+| `$03:$ECBC-$FE47` | — | Multi-player / split-screen math (~70) |
+| `$05:$BF91-$CD9D` | — | Object/sprite projection (~105) |
 
-### OP02 — Lateral Road Curvature
+> Earlier revisions listed `$094FE7 BIT $3000` and `$0C6B70 CMP $3001` — those
+> are data-table false positives (byte coincidences), not code.
 
-Calculates per-scanline horizontal offset to simulate curved roads.
-
-| Step | Direction | Data |
-|---|---|---|
-| 1 | SNES→DSP | Opcode `$0002` |
-| 2 | SNES→DSP | Curvature amount |
-| 3 | SNES→DSP | Starting scanline |
-| 4 | SNES→DSP | Number of scanlines N |
-| 5+ | DSP→SNES | Lateral offset[0..N-1] |
-
-Output is a table of N values fed into HDMA for per-scanline BG scroll.
-
-### OP06 — Line Segment HDMA Parameters
-
-Renders a 3D line segment as an HDMA table.
-
-| Step | Direction | Data |
-|---|---|---|
-| 1 | SNES→DSP | Opcode `$0006` |
-| 2 | SNES→DSP | Start X |
-| 3 | SNES→DSP | Start Y (screen) |
-| 4 | SNES→DSP | End X |
-| 5 | SNES→DSP | End Y (screen) |
-| 6+ | DSP→SNES | HDMA entries |
-
-### OP07 — Multi-Track Split
-
-Calculates HDMA parameters for a fork/junction with up to 4 split tracks.
-
-| Step | Direction | Data |
-|---|---|---|
-| 1 | SNES→DSP | Opcode `$0007` |
-| 2–5 | SNES→DSP | Split angle[0..3] |
-| 6+ | DSP→SNES | Per-scanline merge/split params |
-
-## Known Access Sites in ROM
-
-| File Offset | Instruction | Context |
-|---|---|---|
-| `$094FE7` | `BIT $3000` | Poll SR busy loop (see OP02 curvature) |
-| `$0C6B70` | `CMP $3001` | Read and compare DR result |
-
-> More sites to be discovered via `dsp4_trace_enable` + CDL logging. See `agents.md`.

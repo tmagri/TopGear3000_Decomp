@@ -269,7 +269,7 @@ CPU Address $BB:AAAA → File Offset
 | `$00:$2100–$213F` | PPU registers (INIDISP, BGMODE, etc.) |
 | `$00:$2140–$2143` | APU (SPC700) communication ports |
 | `$00:$2180–$2183` | WRAM access registers (WMDATA/WMADD) |
-| `$00:$3000–$3FFF` | **DSP-4 I/O** (DR at $3000/$3001, SR at $3002) |
+| `$30:$8000` | **DSP-4 Data Register** — word-wide I/O via long addressing (`STA.l $308000` / `LDA.l $308000`). NOT at $00:$3000 despite what many DSP-4 references claim. |
 | `$00:$4000–$40FF` | Old-style joystick (not used directly) |
 | `$00:$4200–$421F` | SNES IRQ/NMI/DMA control registers |
 | `$00:$4300–$43FF` | DMA channel registers |
@@ -281,31 +281,49 @@ CPU Address $BB:AAAA → File Offset
 
 ## DSP-4 Protocol for Agents
 
-The DSP-4 receives **command packets** via the Data Register. The SNES CPU writes a command word, then alternating data words, polling SR until the chip is ready.
+The DSP-4 is accessed **exclusively through `$30:$8000` with long addressing**.
+With M=16, one `STA.l $308000` appends a 16-bit word to the command stream and
+one `LDA.l $308000` pops a 16-bit result word. There is no polled status
+register — the game just executes `NOP NOP` between writes and reads.
 
-### DSP-4 Commands (known)
+### DSP-4 Commands (verified against Snes9x HLE)
 
-| Command | Opcode | Description |
+| Opcode | Phase-1 input | Description |
 |---|---|---|
-| `OP00` | `$0000` | Track geometry / horizon split-point |
-| `OP01` | `$0001` | Vehicle coordinate projection |
-| `OP02` | `$0002` | Lateral track curve calculation |
-| `OP06` | `$0006` | Line-segment rendering parameters |
-| `OP07` | `$0007` | Multiple-track split calculations |
+| `$0000` | 4 | 16×16 signed multiply |
+| `$0001` | 44 | Single-player track projection |
+| `$0003` | 0 | Single-player selection screen |
+| `$0005` / `$0006` | 0 | Clear / transfer OAM state |
+| `$0007` | 34 | Single-player track turnoff projection |
+| `$0008` | 90 | Solid polygon projection |
+| `$0009` | 14 | Sprite projection |
+| `$000A` / `$000B` | 6 | Multi-player polygon / clip mode |
+| `$000D` | 42 | Multi-player track projection |
+| `$000E` | 0 | Multi-player selection screen |
+| `$000F` | 46 | Track projection with lighting |
+| `$0010` | 36 | Turnoff projection with lighting |
+| `$0011` | 8 | Horizontal mapping |
 
-### Polling Pattern (agent-visible)
+(`$0002` and `$0004` are unused by the game and unimplemented by the firmware.)
+
+### Access Pattern (agent-visible)
 
 ```asm
-; Send command to DSP-4
-LDA #$0001          ; command opcode
-STA $3000           ; write to DR
-.wait_busy:
-BIT $3000           ; test SR (bit 0 = busy)
-BMI .wait_busy      ; wait until ready
-LDA $3001           ; read result
+; Verified OP00 multiply helper (bank $01, $01:$8951)
+LDA #$0000          ; command word $0000
+STA.l $308000       ; append to DSP-4 command stream
+LDA $18 : ASL
+STA.l $308000       ; multiplier (ASL converts 1.15.0 -> 1.15.16)
+LDA $1C
+STA.l $308000       ; multiplicand
+NOP : NOP           ; settle (no status polling!)
+LDA.l $308000       ; product low word
+LDA.l $308000       ; product high word
 ```
 
-Agents can trace this via `dsp4_trace_enable` or by watching `$3000`/`$3001` with `cpu_add_breakpoint` on write/read.
+Agents can trace this via `dsp4_trace_enable` or by watching `$308000` with
+`cpu_add_breakpoint` on read/write. Driver code clusters live in banks `$01`,
+`$02` (bulk), `$03`, and `$05` — see docs/hardware/dsp4.md §C for the inventory.
 
 ---
 
