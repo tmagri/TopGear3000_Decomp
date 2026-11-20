@@ -7,6 +7,8 @@ SHELL := /bin/bash
 ASAR    ?= asar
 PYTHON  ?= python3
 SHA1    ?= sha1sum
+CXX     ?= c++
+CXXFLAGS ?= -O2 -Wall
 
 # --- Paths ---
 SRC_DIR   := src/asm
@@ -18,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -61,6 +63,19 @@ verify: $(OUTPUT)
 		echo "   Got:      $$ACTUAL"; \
 		exit 1; \
 	fi
+
+# -------------------------------------------------------
+# Build the DSP-4 golden-vector harness (standalone Snes9x HLE reference)
+$(BUILD_DIR)/dsp4_harness: $(TOOLS_DIR)/dsp4_ref/harness.cpp $(TOOLS_DIR)/dsp4_reference.cpp $(TOOLS_DIR)/dsp4_ref/dsp4_compat.h $(TOOLS_DIR)/dsp.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -I$(TOOLS_DIR)/dsp4_ref -o $@ $(TOOLS_DIR)/dsp4_ref/harness.cpp $(TOOLS_DIR)/dsp4_reference.cpp
+	@echo "DSP-4 harness built: $@"
+
+# -------------------------------------------------------
+# Regenerate DSP-4 golden vectors (Phase-1 math-parity oracle)
+dsp4-vectors: $(BUILD_DIR)/dsp4_harness
+	@mkdir -p $(BUILD_DIR)/dsp4_vectors
+	$(BUILD_DIR)/dsp4_harness gen $(BUILD_DIR)/dsp4_vectors
 
 # -------------------------------------------------------
 # Run the disassembler to generate initial ASM scaffold
