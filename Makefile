@@ -1,0 +1,77 @@
+# ============================================================
+# Top Gear 3000 Recompilation — Makefile
+# ============================================================
+SHELL := /bin/bash
+
+# --- Toolchain ---
+ASAR    ?= asar
+PYTHON  ?= python3
+SHA1    ?= sha1sum
+
+# --- Paths ---
+SRC_DIR   := src/asm
+BUILD_DIR := build
+TOOLS_DIR := tools
+BASEROM   := baserom/baserom.sfc
+OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
+
+# --- ROM identity ---
+EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
+
+.PHONY: all clean verify disasm check_baserom setup mcp
+
+# -------------------------------------------------------
+all: check_baserom $(OUTPUT) verify
+
+# -------------------------------------------------------
+# Verify baserom exists and has correct SHA-1
+check_baserom:
+	@if [ ! -f "$(BASEROM)" ]; then \
+		echo "ERROR: $(BASEROM) not found."; \
+		echo "Place your legally-owned Top Gear 3000 (USA).sfc at $(BASEROM)"; \
+		exit 1; \
+	fi
+	@$(PYTHON) $(TOOLS_DIR)/verify_rom.py
+
+# -------------------------------------------------------
+# Assemble the recompiled ROM using asar
+$(OUTPUT): $(SRC_DIR)/main.asm check_baserom
+	@mkdir -p $(BUILD_DIR)
+	$(ASAR) --no-title-check $(SRC_DIR)/main.asm $(OUTPUT)
+	@echo "Build complete: $(OUTPUT)"
+
+# -------------------------------------------------------
+# Verify the built ROM matches the original SHA-1
+verify: $(OUTPUT)
+	@echo "Verifying SHA-1..."
+	@ACTUAL=$$($(SHA1) $(OUTPUT) | cut -d' ' -f1); \
+	if [ "$$ACTUAL" = "$(EXPECTED_SHA1)" ]; then \
+		echo "✅ SHA-1 matches! ROM is identical to original."; \
+	else \
+		echo "❌ SHA-1 MISMATCH:"; \
+		echo "   Expected: $(EXPECTED_SHA1)"; \
+		echo "   Got:      $$ACTUAL"; \
+		exit 1; \
+	fi
+
+# -------------------------------------------------------
+# Run the disassembler to generate initial ASM scaffold
+disasm: check_baserom
+	@mkdir -p $(BUILD_DIR)
+	$(PYTHON) $(TOOLS_DIR)/disasm65816.py $(BASEROM) $(SRC_DIR)
+	@echo "Disassembly scaffold written to $(SRC_DIR)/"
+
+# -------------------------------------------------------
+# Install tools (asar, python deps)
+setup:
+	@bash scripts/setup_tools.sh
+
+# -------------------------------------------------------
+# Start the MCP server
+mcp:
+	$(PYTHON) mcp_server/server.py --port 9876
+
+# -------------------------------------------------------
+clean:
+	@rm -rf $(BUILD_DIR)/*.sfc $(BUILD_DIR)/*.cdl $(BUILD_DIR)/*.log
+	@echo "Cleaned build artifacts."

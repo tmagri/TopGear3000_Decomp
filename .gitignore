@@ -1,0 +1,46 @@
+# =============================================
+# Top Gear 3000 Recomp — .gitignore
+# ROM MUST NEVER be committed
+# =============================================
+
+# --- ROM files (NEVER commit) ---
+*.sfc
+*.smc
+*.fig
+*.swc
+baserom/
+
+# --- DSP firmware (copyrighted) ---
+dsp4.bin
+dsp4.rom
+dsp*.rom
+dsp*.bin
+
+# --- Build output ---
+build/
+*.o
+*.obj
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.venv/
+venv/
+env/
+
+# --- Node (mcp-snes) ---
+node_modules/
+package-lock.json
+*.log
+
+# --- Editor ---
+.DS_Store
+.vscode/settings.json
+*.swp
+*.swo
+*~
+
+# --- CDL logs (can contain ROM data patterns) ---
+*.cdl
