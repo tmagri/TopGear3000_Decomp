@@ -141,18 +141,18 @@ make verify
 
 | Bank | Code bytes | Data bytes | Verified |
 |---|---|---|---|
-| `$00` | 19,739 (60%) | 13,029 | ✅ byte-exact |
+| `$00` | 19,040 (58%) | 13,728 | ✅ byte-exact |
 | `$01` | 7,027 (21%) | 25,741 | ✅ byte-exact |
-| `$02` | 28,007 (85%) | 4,761 | ✅ byte-exact |
-| `$03` | 11,511 (35%) | 21,257 | ✅ byte-exact |
+| `$02` | 27,934 (85%) | 4,834 | ✅ byte-exact |
+| `$03` | 11,233 (34%) | 21,535 | ✅ byte-exact |
 | `$04` | 629 (1%) | 32,139 | ✅ byte-exact |
 | `$05` | 12,300 (37%) | 20,468 | ✅ byte-exact |
 | `$06` | 289 (0%) | 32,479 | ✅ byte-exact |
-| `$0A` | 11,333 (34%) | 21,435 | ✅ byte-exact |
+| `$0A` | 11,223 (34%) | 21,545 | ✅ byte-exact |
 | `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
 Every bank now assembles from `src/asm/`, and `make` matches the original
-SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 90,835 of the ROM's
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 89,675 of the ROM's
 1,048,576 bytes are decoded as instructions; the rest is tables, text, graphics
 and the DSP-4 program, and is emitted as `db` runs so the bytes stay exact.
 
@@ -171,8 +171,29 @@ it as an oracle:
 
 | Method | wrong bytes it claims | code it misses | right instructions |
 |---|---|---|---|
-| recursive descent (`bankmap.py`) | 11% | 20% | 79% |
+| recursive descent (`bankmap.py`) | 11% | 23% | 86% |
 | linear sweep from `$8000` | 25% | — | 75% |
+
+Read the "misses" column with care: the oracle is **not** ground truth. It was
+made by `recomp.py --auto-seeds`, which seeds from any `20 xx xx` / `4C xx xx`
+byte pattern. Of the 42 runs the map "misses", 40 have no caller in code
+either tool reached by flow — their only references are call-shaped bytes
+inside data — and several begin with unlikely opcodes (`BVC`, `SBC`, `TSB`).
+Only an emulator execution trace can settle them.
+
+Dispatch tables are never decoded as code. `call_targets()` skips the
+operand of `JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer
+lives), and `bounded_table()` ends a table at the lowest entry that points
+above it — a table cannot run into the handler it points at. Before this fix
+every table was also decoded as instructions (336 bytes ROM-wide, e.g.
+`$00:9EEA` read as `AND`), and `$9EEA` read 17 entries where the last six are
+the first handler's own bytes; one of those, `$93B9`, pulled in 1,160 bytes of
+code reachable from nowhere else. Those bytes are now data until something
+real reaches them.
+
+Known unresolved dispatch: `$00:9039`, `$9C30` and `$A258` push a return
+address from `LDA $A8xx,X` / `DEC` / `PHA` / `RTS` with a computed index into
+an interleaved table at `$A897`. The map does not follow these yet.
 
 A plain linear sweep also invents jump tables out of tile data — it "found" a
 57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern
@@ -189,7 +210,7 @@ of the map, and the data between them is now labelled by what it obviously is:
 |---|---|---|
 | `$80D0-$8A49` | 2,426 | Boot/init helper chain (unrolled `ASL`/`LSR`/`ROR` bit loops); reached from `$00:89D1` |
 | `$DBAC-$E702` | 2,902 | Text/graphics drawing for the shop and the intro; heavy `STA` of long-addressed VRAM writes |
-| `$F887-$FDED` | 1,383 | Shop logic; 12-entry dispatch table at `$F876` |
+| `$F887-$FDED` | 1,383 | Shop logic; 8-entry dispatch table at `$F876` |
 | `$ADAD-$AE24`, `$A305` | 145 | Small utilities, one `JSL` into bank `$1D` |
 | `$8A4A-$A304`, `$AE25-$DBAB` | 18,000 | Tile, palette and layout data |
 | `$B100-$BC00` | — | Part-shop text: armor, gearboxes, tires, engines (`Cyber Space III`, `FT8 Pulse 290 bhp`, `Max revs 5500 rpm`) |

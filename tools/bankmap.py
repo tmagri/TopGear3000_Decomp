@@ -51,6 +51,32 @@ VECTORS = (0xFFFA, 0xFFFE, 0xFFFC, 0xFFF4, 0xFFF6, 0xFFF8)
 MAX_ITER = 12
 
 
+INDIRECT_MODES = {"ind", "indx", "indl"}
+
+
+def bounded_table(data, table):
+    """Entries of a JMP/JSR (abs,X) table, cut where the table must end.
+
+    R.table_entries() reads words until one leaves $8000-$FFFF, which runs
+    straight on into the code that follows the table (bank $00 $9EEA read 17
+    entries; the last six are the first handler's own bytes). Two cuts that
+    follow from the layout, not from a guess:
+      * a table cannot extend into code it points at, so it ends at the
+        lowest entry that lies above the table start;
+      * an entry pointing inside the table read so far is a byte pair of
+        the next handler, not a pointer.
+    """
+    entries = R.table_entries(data, table)
+    above = [e for e in entries if e > table]
+    limit = (min(above) - table) // 2 if above else len(entries)
+    out = []
+    for e in entries[:limit]:
+        if table <= e < table + 2 * (len(out) + 1):
+            break
+        out.append(e)
+    return out
+
+
 class Bank:
     """Accumulated, verified-plausible code for one bank."""
 
@@ -197,7 +223,7 @@ class Bank:
         self.seeds.append((addr, m, x))
         for a, mn, tbl in trial.indirect:
             if isinstance(tbl, int) and 0x8000 <= tbl < 0x10000:
-                entries = R.table_entries(self.data, tbl)
+                entries = bounded_table(self.data, tbl)
                 if entries:
                     self.tables.setdefault(tbl, entries)
         return True
@@ -210,6 +236,12 @@ class Bank:
             if insn.mnem not in (R.FLOW | R.CALLS):
                 continue
             m, x = R.widths_after(insn, insn.m, insn.x)
+            if insn.mode in INDIRECT_MODES:
+                # JMP ($nnnn) / JMP ($nnnn,X) / JML [$nnnn]: the operand is
+                # where the *pointer* lives, not code. Its entries are handled
+                # by table_targets(); offering the operand itself as an entry
+                # point decoded every dispatch table as instructions.
+                continue
             tgt = insn.target()
             if tgt is None:
                 continue
