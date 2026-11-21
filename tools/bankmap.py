@@ -265,7 +265,32 @@ class Bank:
         return out
 
 
-def build(rom, verbose=True, trace=False):
+TRACE_SEEDS = ROOT / "data" / "trace_seeds.txt"
+
+
+def load_trace_seeds(path=None):
+    """Entry points a real emulator run executed (tools/tracecheck.py --export).
+
+    One per line: `BB:AAAA m/x`. These are facts, not guesses, so build()
+    offers them right after the hardware vectors, ahead of anything the call
+    graph suggests — when two decodings collide, the executed one wins.
+    """
+    path = Path(path) if path else TRACE_SEEDS
+    out = []
+    if path is None or not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        line = line.split(";")[0].strip()
+        if not line:
+            continue
+        where, widths = line.split()
+        bank, addr = where.split(":")
+        m, x = widths.split("/")
+        out.append((int(bank, 16), int(addr, 16), int(m), int(x)))
+    return out
+
+
+def build(rom, verbose=True, trace=False, seeds=None):
     """Round-robin over banks until no candidate is accepted anywhere.
 
     Every accepted instruction contributes call targets, and every call target
@@ -277,6 +302,17 @@ def build(rom, verbose=True, trace=False):
     head = R.bank_view(rom, 0x00)
     for vec in VECTORS:
         banks[0].offer(head[vec] | (head[vec + 1] << 8))
+
+    if seeds is None:
+        seeds = load_trace_seeds()
+    by_number = {b.number: b for b in banks}
+    traced = 0
+    for number, addr, m, x in seeds:
+        bank = by_number.get(number)
+        if bank and bank.offer(addr, m, x):
+            traced += 1
+    if verbose and seeds:
+        print(f"trace seeds: {traced} of {len(seeds)} accepted")
 
     done = set()                       # (bank, addr) already tried
     pending = set()

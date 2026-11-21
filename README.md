@@ -141,59 +141,78 @@ make verify
 
 | Bank | Code bytes | Data bytes | Verified |
 |---|---|---|---|
-| `$00` | 19,040 (58%) | 13,728 | ✅ byte-exact |
-| `$01` | 7,027 (21%) | 25,741 | ✅ byte-exact |
-| `$02` | 27,934 (85%) | 4,834 | ✅ byte-exact |
-| `$03` | 11,233 (34%) | 21,535 | ✅ byte-exact |
+| `$00` | 19,591 (59%) | 13,177 | ✅ byte-exact |
+| `$01` | 10,491 (32%) | 22,277 | ✅ byte-exact |
+| `$02` | 28,306 (86%) | 4,462 | ✅ byte-exact |
+| `$03` | 15,553 (47%) | 17,215 | ✅ byte-exact |
 | `$04` | 629 (1%) | 32,139 | ✅ byte-exact |
-| `$05` | 12,300 (37%) | 20,468 | ✅ byte-exact |
-| `$06` | 289 (0%) | 32,479 | ✅ byte-exact |
-| `$0A` | 11,223 (34%) | 21,545 | ✅ byte-exact |
+| `$05` | 18,037 (55%) | 14,731 | ✅ byte-exact |
+| `$06` | 1,162 (3%) | 31,606 | ✅ byte-exact |
+| `$0A` | 11,547 (35%) | 21,221 | ✅ byte-exact |
 | `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
 Every bank now assembles from `src/asm/`, and `make` matches the original
-SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 89,675 of the ROM's
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 105,316 of the ROM's
 1,048,576 bytes are decoded as instructions; the rest is tables, text, graphics
 and the DSP-4 program, and is emitted as `db` runs so the bytes stay exact.
 
-Two different tools made this:
+Three tools made this:
 
 * `tools/recomp.py` — one region at a time, recursive descent from explicit
   entry points, used for bank `$00`'s annotated slices.
 * `tools/bankmap.py` — the whole ROM at once: descent from the hardware
-  vectors, then from every call site anywhere in the ROM, then from every
-  `JMP (abs,X)` dispatch table, iterated to a fixed point. It writes
+  vectors, then from the executed entry points in `data/trace_seeds.txt`, then
+  from every call site anywhere in the ROM, then from every `JMP (abs,X)`
+  dispatch table, iterated to a fixed point. It writes
   `build/codemap/bankNN.json` and emits `src/asm/bankNN/bankNN_code.asm`.
+* `tools/tracecheck.py` — compares the map with what a real emulator run
+  executed (below).
 
-How much of the map you can trust is measured, not asserted. Bank `$00` has an
-independently reviewed map (the committed slices), so the tool was run against
-it as an oracle:
+### Ground truth: execution traces
 
-| Method | wrong bytes it claims | code it misses | right instructions |
+Static analysis cannot prove what is code, so the map is checked against
+**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 2 minutes):
+20,000 frames of attract mode, and 14,000 frames through the menus into a
+race. Mesen marks every byte of every instruction the CPU actually executed,
+with the M/X widths it had there. That is ground truth in one direction:
+executed bytes the map calls data are certainly wrong; map code that was not
+executed is merely untested.
+
+| | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| recursive descent (`bankmap.py`) | 11% | 23% | 86% |
-| linear sweep from `$8000` | 25% | — | 75% |
+| call graph only (before) | 78.9% of 70,718 | 1 | 1 |
+| call graph + trace seeds (now) | **97.2%** of 70,718 | 1 | 1 |
 
-Read the "misses" column with care: the oracle is **not** ground truth. It was
-made by `recomp.py --auto-seeds`, which seeds from any `20 xx xx` / `4C xx xx`
-byte pattern. Of the 42 runs the map "misses", 40 have no caller in code
-either tool reached by flow — their only references are call-shaped bytes
-inside data — and several begin with unlikely opcodes (`BVC`, `SBC`, `TSB`).
-Only an emulator execution trace can settle them.
+`make trace-check` prints this per bank. The trace seeds are the 2,287 jump
+targets / subroutine entries Mesen saw executed, with their traced widths;
+213 of them start code the call graph never reached (pointer-driven
+dispatch, `PHA`/`RTS` tricks, NMI-time callbacks). Adding them gave 15,641
+bytes of new code, 12,960 of them confirmed executed — none lost.
+
+What the trace says about the earlier yardstick: the bank `$00` "oracle" (the
+`recomp.py --auto-seeds` slices, which seed from any `20 xx xx` byte
+pattern) claims 4,866 code bytes the map does not — **1** of them ever
+executed — and it misses 2,484 executed bytes. It is retired as a measure.
 
 Dispatch tables are never decoded as code. `call_targets()` skips the
 operand of `JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer
 lives), and `bounded_table()` ends a table at the lowest entry that points
-above it — a table cannot run into the handler it points at. Before this fix
-every table was also decoded as instructions (336 bytes ROM-wide, e.g.
-`$00:9EEA` read as `AND`), and `$9EEA` read 17 entries where the last six are
-the first handler's own bytes; one of those, `$93B9`, pulled in 1,160 bytes of
-code reachable from nowhere else. Those bytes are now data until something
-real reaches them.
+above it. Before this, every table was also decoded as instructions (336
+bytes ROM-wide, e.g. `$00:9EEA` read as `AND`), and a garbage entry `$93B9`
+pulled in 1,160 bytes of code; the trace confirms none of it ever runs.
 
-Known unresolved dispatch: `$00:9039`, `$9C30` and `$A258` push a return
-address from `LDA $A8xx,X` / `DEC` / `PHA` / `RTS` with a computed index into
-an interleaved table at `$A897`. The map does not follow these yet.
+Still open, from the trace:
+
+* `$00:B66D` / `$B670`: the map decodes `CMP` with 16-bit M where the CPU
+  runs it 8-bit, so the next instruction is misaligned (the bytes are
+  still exact; only the listing is wrong there).
+* bank `$06` is 60% covered: 15 executed entry points (`$DDEF`, `$DE26`…)
+  are rejected because their descent overlaps code at `$E105`/`$E2C9`
+  decoded as `BRK` — a width or table mistake to chase.
+* bank `$01` `$E868-$ED96`: a block of 3-byte entries every `$2B` bytes,
+  executed but only partly accepted.
+* the race trace is short; more gameplay (all tracks, shop, 2-player)
+  will widen ground truth.
 
 A plain linear sweep also invents jump tables out of tile data — it "found" a
 57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern

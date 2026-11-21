@@ -106,6 +106,31 @@ emitters:
 * `db` runs are padded to 16 bytes; that is cosmetic, but a line-level diff
   against the ROM is then readable.
 
+### 3c. Execution traces (Mesen 2)
+
+The code map is checked against what the game really executes.
+
+1. Install Mesen 2 (macOS ARM64 build from github.com/SourMesen/Mesen2
+   releases). The scripts expect it at
+   `~/Tools/Mesen2/Mesen.app/Contents/MacOS/Mesen`; set `MESEN=` to override.
+2. Copy the DSP-4 firmware into Mesen's firmware folder:
+   `cp baserom/firmware/dsp4.* ~/Library/Application\ Support/Mesen2/Firmware/`.
+   Without it the game hangs forever at `$80:8088` polling the DSP-4.
+3. `make trace` records `build/trace/attract.cdl` and
+   `build/trace/menus_race.cdl` headlessly and rewrites
+   `data/trace_seeds.txt` (committed; bankmap.py reads it).
+4. `make trace-check` reports per bank how much executed code the map
+   covers, plus misaligned instructions and wrong M/X widths.
+   `--misses` / `--entries` list the exact addresses.
+
+Mesen gotchas found on the way:
+
+* Its .NET single-instance pipe fails if `$TMPDIR` is longer than 104
+  characters; `record.sh` sets `TMPDIR=/tmp/`.
+* Lua `emu.setInput()` only works from an `inputPolled` callback, and only
+  with `--Snes.Port1.Type=SnesController` on the command line.
+* The CDL marks every byte of an instruction, not just the opcode.
+
 ## 4. Building (once source is annotated)
 
 ```bash

@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -98,6 +98,17 @@ recomp-check: check_baserom
 codemap: check_baserom
 	$(PYTHON) $(TOOLS_DIR)/bankmap.py --emit all --force
 	@$(MAKE) --no-print-directory verify
+
+# -------------------------------------------------------
+# Ground truth from a real emulator run (Mesen 2, headless).
+#   make trace        record build/trace/*.cdl and refresh data/trace_seeds.txt
+#   make trace-check  how much executed code the map covers, and where it is wrong
+trace: check_baserom
+	$(TOOLS_DIR)/trace/record.sh
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export data/trace_seeds.txt
+
+trace-check: check_baserom
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl
 
 # -------------------------------------------------------
 # Recompile one region: make recomp BANK=00 START=9000 END=9400 SEED=9000:16/16
