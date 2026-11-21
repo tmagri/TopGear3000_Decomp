@@ -141,18 +141,18 @@ make verify
 
 | Bank | Code bytes | Data bytes | Verified |
 |---|---|---|---|
-| `$00` | 19,591 (59%) | 13,177 | ✅ byte-exact |
-| `$01` | 10,491 (32%) | 22,277 | ✅ byte-exact |
-| `$02` | 28,306 (86%) | 4,462 | ✅ byte-exact |
-| `$03` | 15,553 (47%) | 17,215 | ✅ byte-exact |
-| `$04` | 629 (1%) | 32,139 | ✅ byte-exact |
-| `$05` | 18,037 (55%) | 14,731 | ✅ byte-exact |
-| `$06` | 1,162 (3%) | 31,606 | ✅ byte-exact |
+| `$00` | 19,615 (60%) | 13,153 | ✅ byte-exact |
+| `$01` | 11,179 (34%) | 21,589 | ✅ byte-exact |
+| `$02` | 28,734 (88%) | 4,034 | ✅ byte-exact |
+| `$03` | 15,677 (48%) | 17,091 | ✅ byte-exact |
+| `$04` | 629 (2%) | 32,139 | ✅ byte-exact |
+| `$05` | 18,218 (56%) | 14,550 | ✅ byte-exact |
+| `$06` | 1,703 (5%) | 31,065 | ✅ byte-exact |
 | `$0A` | 11,547 (35%) | 21,221 | ✅ byte-exact |
 | `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
 Every bank now assembles from `src/asm/`, and `make` matches the original
-SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 105,316 of the ROM's
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 107,302 of the ROM's
 1,048,576 bytes are decoded as instructions; the rest is tables, text, graphics
 and the DSP-4 program, and is emitted as `db` runs so the bytes stay exact.
 
@@ -160,11 +160,12 @@ Three tools made this:
 
 * `tools/recomp.py` — one region at a time, recursive descent from explicit
   entry points, used for bank `$00`'s annotated slices.
-* `tools/bankmap.py` — the whole ROM at once: descent from the hardware
-  vectors, then from the executed entry points in `data/trace_seeds.txt`, then
-  from every call site anywhere in the ROM, then from every `JMP (abs,X)`
-  dispatch table, iterated to a fixed point. It writes
-  `build/codemap/bankNN.json` and emits `src/asm/bankNN/bankNN_code.asm`.
+* `tools/bankmap.py` — the whole ROM at once: descent from the executed entry
+  points in `data/trace_seeds.txt`, then from the hardware vectors, then from
+  every call site anywhere in the ROM, then from every `JMP (abs,X)` dispatch
+  table, iterated to a fixed point — and finally the executed bytes of
+  `data/trace_widths.txt` are inserted. It writes `build/codemap/bankNN.json`
+  and emits `src/asm/bankNN/bankNN_code.asm`.
 * `tools/tracecheck.py` — compares the map with what a real emulator run
   executed (below).
 
@@ -180,14 +181,45 @@ executed is merely untested.
 
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| call graph only (before) | 78.9% of 70,718 | 1 | 1 |
-| call graph + trace seeds (now) | **97.2%** of 70,718 | 1 | 1 |
+| call graph only (`--baseline`) | 78.9% of 70,718 | 1 | 1 |
+| trace seeds only | 97.2% of 70,718 | 1 | 1 |
+| trace seeds + traced widths | **100%** of 70,718 | 0 | 0 |
+| the same map, one bank's trace input withheld | 80.3% of 70,585 | 0 | 0 |
 
-`make trace-check` prints this per bank. The trace seeds are the 2,287 jump
-targets / subroutine entries Mesen saw executed, with their traced widths;
-213 of them start code the call graph never reached (pointer-driven
-dispatch, `PHA`/`RTS` tricks, NMI-time callbacks). Adding them gave 15,641
-bytes of new code, 12,960 of them confirmed executed — none lost.
+The last row is the honest one. 100% is in-sample: the map is scored on the
+same log it was built from, and inserting executed bytes can only raise that
+number. Withholding one bank's seeds *and* widths and scoring that bank gives
+80.3% — that is what the method can do on gameplay nobody recorded, and it is
+the figure to compare against `--baseline` (78.9%) when deciding whether a new
+recording is worth making.
+
+`make trace-check` prints this per bank. Inputs from the logs:
+
+* `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
+  executed, with their traced widths.
+* `data/trace_widths.txt` — the M/X widths of **all 70,723 executed bytes**.
+
+Three mechanisms consume them, and each exists because the one before it left
+a proven error behind:
+
+1. **Traced entry points are offered before the vectors.** They used to be
+   offered after, so `Bank.offer()` refused any that landed inside code the
+   reset vector had already claimed. Offer them first and a fact that lands
+   inside an inferred instruction disproves it, which is how `$00:B66D`
+   stopped being a 16-bit `CMP` the CPU never ran.
+2. **A traced width overrides the descended one.** `Region.known` holds the
+   proved widths, so a walk that crosses such an address decodes it the way
+   the CPU did, whatever its own `REP`/`SEP` chain inferred. This fixed the
+   `$00:B66D` / `$B670` misalignment.
+3. **Executed bytes are inserted last** (`Bank.assume` + `traced_partition`).
+   A run of executed bytes is only accepted when it tiles exactly with
+   instructions at the traced widths, so a boundary is never guessed. This is
+   applied after the descent, never before: an executed byte is certainly
+   code, a byte no recording reached is not certainly data.
+
+What that changed against the previous commit: +235 instructions in bank `$01`,
++194 in `$02`, +78 in `$05`, +231 in `$06`, and in bank `$00` three
+instructions replaced by the traced ones — nothing lost.
 
 What the trace says about the earlier yardstick: the bank `$00` "oracle" (the
 `recomp.py --auto-seeds` slices, which seed from any `20 xx xx` byte
@@ -201,18 +233,27 @@ above it. Before this, every table was also decoded as instructions (336
 bytes ROM-wide, e.g. `$00:9EEA` read as `AND`), and a garbage entry `$93B9`
 pulled in 1,160 bytes of code; the trace confirms none of it ever runs.
 
-Still open, from the trace:
+Two asar traps that a trace-driven map walks into, both now handled in
+`tools/recomp.py`:
 
-* `$00:B66D` / `$B670`: the map decodes `CMP` with 16-bit M where the CPU
-  runs it 8-bit, so the next instruction is misaligned (the bytes are
-  still exact; only the listing is wrong there).
-* bank `$06` is 60% covered: 15 executed entry points (`$DDEF`, `$DE26`…)
-  are rejected because their descent overlaps code at `$E105`/`$E2C9`
-  decoded as `BRK` — a width or table mistake to chase.
-* bank `$01` `$E868-$ED96`: a block of 3-byte entries every `$2B` bytes,
-  executed but only partly accepted.
-* the race trace is short; more gameplay (all tracks, shop, 2-player)
-  will widen ground truth.
+* **A numeric relative branch is silently wrong.** `BCS $BF44` inside bank
+  `$02` assembles a displacement of `$44`, not `$02`, with no error — the
+  slice stops being byte-exact. `emit()` now labels *every* branch target that
+  is an instruction start, including ones inserted from the trace.
+* **`assert pc() == $018000 + 32768`** is read as a bank increment, not
+  arithmetic.
+
+Still open:
+
+* bank `$06` is 5% covered: the executed block at `$DD85-$E3xx` is in, but
+  the rest of that bank never ran in these recordings.
+* no confirmed race yet — the scripted menus stop at the championship screen,
+  so race code is probably under-traced. `$01` covers 93% of what ran and
+  `$02` 99%, but both banks are executed from top to bottom in a race and
+  are far from fully mapped.
+* banks `$04`, `$06`, `$07`-$1F are still almost entirely data — nothing in
+  the call graph or the recordings reaches them, so the DSP-4 program in
+  particular is untouched.
 
 A plain linear sweep also invents jump tables out of tile data — it "found" a
 57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern

@@ -117,11 +117,35 @@ The code map is checked against what the game really executes.
    `cp baserom/firmware/dsp4.* ~/Library/Application\ Support/Mesen2/Firmware/`.
    Without it the game hangs forever at `$80:8088` polling the DSP-4.
 3. `make trace` records `build/trace/attract.cdl` and
-   `build/trace/menus_race.cdl` headlessly and rewrites
-   `data/trace_seeds.txt` (committed; bankmap.py reads it).
+   `build/trace/menus_race.cdl` headlessly, then rewrites both committed inputs
+   `bankmap.py` reads:
+   * `data/trace_seeds.txt` — executed jump targets and subroutine entries
+     (`--export`), used as entry points ahead of the call graph.
+   * `data/trace_widths.txt` — the M/X widths of every executed byte
+     (`--export-widths`, run-length encoded: ~1 KB per 4 KB of traced code),
+     used as a hard constraint on decoding.
 4. `make trace-check` reports per bank how much executed code the map
    covers, plus misaligned instructions and wrong M/X widths.
    `--misses` / `--entries` list the exact addresses.
+   `--baseline` scores the map with no trace input at all — use it to see what
+   static analysis alone achieves.
+
+How bankmap.py consumes a trace, and why in that order:
+
+1. Executed entry points are offered **before** the hardware vectors. Offered
+   afterwards they are refused whenever the reset vector already claimed the
+   byte, and an inferred instruction then keeps a decode the CPU disproved.
+2. A traced width **overrides** the descended one (`Region.known`), so a
+   crossed address is decoded as executed no matter what `REP`/`SEP` said.
+3. Executed bytes are **inserted last** (`Bank.assume` + `traced_partition`),
+   and only as maximal runs that tile exactly at the traced widths. Last, not
+   first: executed bytes are certainly code, but bytes no recording reached
+   are not certainly data, so the trace must not cut descent short.
+
+Be careful with asar and relative branches: `BCS $BF44` inside bank `$02`
+assembles a displacement of `$44`, not `$02`, with no error and no warning. Any
+branch target that is an instruction start must be a label. `emit()` now labels
+every one, including targets introduced by traced instructions.
 
 Mesen gotchas found on the way:
 

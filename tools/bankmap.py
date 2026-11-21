@@ -94,6 +94,7 @@ class Bank:
         self.uncertain = set()  # instruction starts the descent is unsure about
         self.blocked = set()    # reserved: edges with successors cut
         self._root = {}         # instruction start -> trial id (Region bookkeeping)
+        self.known = {}         # addr -> (m, x) widths an emulator log proved
 
     # -- state ------------------------------------------------------------
     def cover(self):
@@ -110,6 +111,7 @@ class Bank:
         trial._root = dict(self._root)
         trial.labels = set(self.labels)
         trial.blocked = set(self.blocked)
+        trial.known = dict(self.known)
         trial._cur = len(self.seeds)
         trial._push(addr, m, x, ("seed", None))
         while trial._queue:
@@ -196,6 +198,75 @@ class Bank:
         bad = len(trial.suspects) + len(trial.conflicts)
         return bad <= max(3, len(trial.code) // 50)
 
+    def _drop(self, start):
+        """Remove one decoded instruction, keeping the byte->owner map exact.
+
+        Used only when a trace proves a boundary the map got wrong; the bytes
+        may stay unconsumed, and `emit` writes them as `db`, which is still
+        byte-exact.
+        """
+        insn = self.code.pop(start, None)
+        if insn is None:
+            return
+        for byte in range(start, start + insn.length):
+            if self.own.get(byte) == start:
+                del self.own[byte]
+        self.labels.discard(start)
+        self._root.pop(start, None)
+
+    def offer_traced(self, addr, m=16, x=16):
+        """Accept an address the emulator actually executed, which outranks
+        anything inferred.
+
+        A trace proves two things the call graph cannot: that `addr` is an
+        instruction start, and which M/X widths the CPU had there. So if an
+        inferred instruction swallowed `addr`, that instruction was wrong and
+        is dropped before the walk; if the map has `addr` at different widths,
+        the traced widths replace it. Without this, seeds offered later are
+        refused (`addr in self.own`) and the map keeps the wrong decode.
+        """
+        if not (0x8000 <= addr < 0x10000):
+            return False
+        self.known[addr] = (m, x)
+        owner = self.own.get(addr)
+        if owner is not None and owner != addr:
+            self._drop(owner)
+        existing = self.code.get(addr)
+        if existing is not None:
+            if (existing.m, existing.x) == (m, x):
+                return False
+            self._drop(addr)
+        return self.offer(addr, m, x)
+
+    def assume(self, insns):
+        """Insert instructions a trace proves ran, displacing inference.
+
+        `insns` maps address -> Insn decoded with the widths the CPU had there
+        (from `traced_partition`). Only complete runs are passed in: runs whose
+        bytes tile exactly with instructions, so nothing here is a guess about
+        a boundary. An inferred instruction that overlaps one of these is
+        dropped, because an executed instruction outranks a descended one.
+        """
+        added = 0
+        for addr in sorted(insns):
+            insn = insns[addr]
+            for byte in range(addr, min(addr + insn.length, 0x10000)):
+                owner = self.own.get(byte)
+                if owner is not None and owner != addr:
+                    self._drop(owner)
+            existing = self.code.get(addr)
+            if existing is not None:
+                if (existing.length == insn.length
+                        and (existing.m, existing.x) == (insn.m, insn.x)):
+                    continue
+                self._drop(addr)
+            self.code[addr] = insn
+            self._root[addr] = -1
+            for byte in range(addr, min(addr + insn.length, 0x10000)):
+                self.own[byte] = addr
+            added += 1
+        return added
+
     # -- accepting candidates ---------------------------------------------
     def offer(self, addr, m=16, x=16):
         """Accept `addr` as an entry point if its descent is self-consistent."""
@@ -266,6 +337,7 @@ class Bank:
 
 
 TRACE_SEEDS = ROOT / "data" / "trace_seeds.txt"
+TRACE_WIDTHS = ROOT / "data" / "trace_widths.txt"
 
 
 def load_trace_seeds(path=None):
@@ -290,7 +362,71 @@ def load_trace_seeds(path=None):
     return out
 
 
-def build(rom, verbose=True, trace=False, seeds=None):
+def traced_partition(known, data):
+    """Maximal runs of executed bytes -> {addr: Insn}, for runs that tile.
+
+    `known` is {addr: (m, x)} for one bank. A run is accepted only when
+    decoding from its first byte with the traced widths consumes every byte of
+    it and stops on an instruction boundary at the end — so a run that begins
+    or ends mid-instruction (which cannot happen for a correctly decoded
+    instruction, but would for a mis-decoded one) is discarded instead of
+    guessed at.
+    """
+    addrs = sorted(a for a in known if 0x8000 <= a < 0x10000)
+    out = {}
+    run = []
+    for a in addrs + [None]:
+        if run and (a is None or a != run[-1] + 1):
+            start, end = run[0], run[-1] + 1
+            pos = start
+            tiles = {}
+            while pos < end:
+                m, x = known[pos]
+                insn = R.decode(data, pos, m, x)
+                if insn.mnem in R.SUSPECT or pos + insn.length > end:
+                    break
+                if any(k not in known for k in range(pos + 1, pos + insn.length)):
+                    break
+                tiles[pos] = insn
+                pos += insn.length
+            if pos == end:
+                out.update(tiles)
+            run = []
+        if a is not None:
+            run.append(a)
+    return out
+
+
+def load_trace_widths(path=None):
+    """Every executed byte -> the M/X widths the CPU had there.
+
+    `data/trace_widths.txt`, written by `tracecheck.py --export-widths`. A walk
+    that crosses one of these bytes decodes it with the traced widths, so a
+    descended REP/SEP chain cannot leave an instruction split at a boundary an
+    emulator run proves wrong. Mesen ORs flags across visits, so a byte seen in
+    both widths reads as 8-bit; the file is therefore a constraint on the map,
+    never a seed for it.
+    """
+    path = Path(path) if path else TRACE_WIDTHS
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        line = line.split(";")[0].strip()
+        if not line:
+            continue
+        where, widths = line.split()
+        bank, span = where.split(":")
+        lo, _, hi = span.partition("-")
+        m, x = widths.split("/")
+        number, first = int(bank, 16), int(lo, 16)
+        last = int(hi, 16) if hi else first
+        for addr in range(first, last + 1):
+            out[(number, addr)] = (int(m), int(x))
+    return out
+
+
+def build(rom, verbose=True, trace=False, seeds=None, use_widths=True):
     """Round-robin over banks until no candidate is accepted anywhere.
 
     Every accepted instruction contributes call targets, and every call target
@@ -299,20 +435,33 @@ def build(rom, verbose=True, trace=False, seeds=None):
     """
     banks = [Bank(rom, n) for n in BANKS]
 
-    head = R.bank_view(rom, 0x00)
-    for vec in VECTORS:
-        banks[0].offer(head[vec] | (head[vec + 1] << 8))
+    if use_widths:
+        table = load_trace_widths()
+        if table:
+            for bank in banks:
+                bank.known = {a: w for (n, a), w in table.items()
+                              if n == bank.number}
 
     if seeds is None:
         seeds = load_trace_seeds()
+
+    # Trace seeds come first, ahead of the RESET vector's descent: they are
+    # observed facts, and a fact that lands inside an inferred instruction
+    # disproves it. Offering them second (the old order) meant every traced
+    # entry point that collided with the descent was refused, which is how a
+    # 16-bit `CMP` at $00:B66D survived even though the CPU ran it in 8-bit.
     by_number = {b.number: b for b in banks}
     traced = 0
     for number, addr, m, x in seeds:
         bank = by_number.get(number)
-        if bank and bank.offer(addr, m, x):
+        if bank and bank.offer_traced(addr, m, x):
             traced += 1
     if verbose and seeds:
         print(f"trace seeds: {traced} of {len(seeds)} accepted")
+
+    head = R.bank_view(rom, 0x00)
+    for vec in VECTORS:
+        banks[0].offer(head[vec] | (head[vec + 1] << 8))
 
     done = set()                       # (bank, addr) already tried
     pending = set()
@@ -345,6 +494,19 @@ def build(rom, verbose=True, trace=False, seeds=None):
                   f"pending {len(pending - done)}")
         if not accepted:
             break
+
+    # Finally, the executed bytes themselves. The descent only knows the bytes
+    # a call graph led it to; an emulator log knows every byte the CPU ran. The
+    # runs are inserted after the descent, not before it, because a trace is
+    # evidence in one direction only: an executed byte is certainly code, a
+    # byte never executed is *not* certainly data (the recording covers a few
+    # minutes of one playthrough).
+    if use_widths:
+        fixed = 0
+        for bank in banks:
+            fixed += bank.assume(traced_partition(bank.known, bank.data))
+        if verbose and fixed:
+            print(f"traced: {fixed} instruction(s) inserted or corrected")
     return banks
 
 

@@ -106,6 +106,7 @@ codemap: check_baserom
 trace: check_baserom
 	$(TOOLS_DIR)/trace/record.sh
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export data/trace_seeds.txt
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export-widths data/trace_widths.txt
 
 trace-check: check_baserom
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl

@@ -151,6 +151,10 @@ class Region:
         self.blocked = set()  # sources whose flow successors are not followed
         self.leaks = []       # (addr, why) a path ended without a terminator
         self.prefix = "loc"   # asar label prefix (labels are global across a build)
+        # addr -> (m, x) widths an emulator log proved. A walk that reaches one
+        # of these decodes it with the traced widths, whatever it carried in:
+        # the descended REP/SEP chain is an inference, an executed width is not.
+        self.known = {}
         self._cur = -1
         self._queue = []
 
@@ -193,6 +197,10 @@ class Region:
                 if (existing.m, existing.x) != (m, x):
                     self.conflicts.append((addr, (existing.m, existing.x), (m, x), src))
                 return
+            known = self.known.get(addr)
+            if known is not None and known != (m, x):
+                # The CPU ran this address with these widths (Mesen 2 log).
+                m, x = known
             if addr + 4 > self.end:
                 self.leaks.append((addr, "no room for an instruction"))
                 return
@@ -354,6 +362,17 @@ class Slice:
 
 def emit(region, header):
     labellable = set(region.code) & region.labels | {region.start}
+    # Every relative branch needs a label at its target. A numeric branch
+    # target is not safe in asar: `BCS $BF44` inside bank $02 quietly assembles
+    # a displacement of $44 instead of $02, so the slice stops being
+    # byte-exact with no error. Traced instructions added after the descent
+    # (bankmap.Bank.assume) bring branch targets with them that no walk ever
+    # labelled, which is how that trap was hit.
+    for a, insn in region.code.items():
+        if insn.mnem in BRANCHES:
+            target = insn.target()
+            if isinstance(target, int) and target in region.code:
+                labellable.add(target)
     out = list(header)
     out.append(f"org ${region.bank:02X}{region.start:04X}")
     out.append("")
