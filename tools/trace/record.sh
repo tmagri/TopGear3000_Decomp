@@ -15,6 +15,14 @@ run() {
     --Debug.ScriptWindow.ScriptTimeout=100 $ROOT/tools/trace/cdl.lua $ROOT/baserom/baserom.sfc >/dev/null 2>&1
   echo "recorded $OUT/$1.cdl"
 }
+# attract: never touches a button
 run attract 20000 "none:1"
+# menus: works through the option screens without starting a game
 S="start:120,down:40,start:120"; for i in {1..40}; do S="$S,start:150"; done
 run menus_race 14000 "$S"
+# race: cdl.lua's schedule cannot hold a throttle, so this one has its own script
+TG_FRAMES=16000 TG_OUT=$OUT/race.cdl "$MESEN" --testRunner --doNotSaveSettings \
+  --Snes.Port1.Type=SnesController --Debug.ScriptWindow.AllowIoOsAccess=true \
+  --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/race.lua \
+  $ROOT/baserom/baserom.sfc >/dev/null 2>&1
+echo "recorded $OUT/race.cdl"

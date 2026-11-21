@@ -143,7 +143,7 @@ make verify
 |---|---|---|---|
 | `$00` | 19,615 (60%) | 13,153 | ✅ byte-exact |
 | `$01` | 11,179 (34%) | 21,589 | ✅ byte-exact |
-| `$02` | 28,734 (88%) | 4,034 | ✅ byte-exact |
+| `$02` | 30,190 (92%) | 2,578 | ✅ byte-exact |
 | `$03` | 15,677 (48%) | 17,091 | ✅ byte-exact |
 | `$04` | 629 (2%) | 32,139 | ✅ byte-exact |
 | `$05` | 18,218 (56%) | 14,550 | ✅ byte-exact |
@@ -152,9 +152,10 @@ make verify
 | `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
 Every bank now assembles from `src/asm/`, and `make` matches the original
-SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 107,302 of the ROM's
-1,048,576 bytes are decoded as instructions; the rest is tables, text, graphics
-and the DSP-4 program, and is emitted as `db` runs so the bytes stay exact.
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 108,758 of the ROM's
+1,048,576 bytes (45,732 instructions) are decoded as code; the rest is tables,
+text, graphics and the DSP-4 program, and is emitted as `db` runs so the bytes
+stay exact.
 
 Three tools made this:
 
@@ -172,32 +173,33 @@ Three tools made this:
 ### Ground truth: execution traces
 
 Static analysis cannot prove what is code, so the map is checked against
-**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 2 minutes):
-20,000 frames of attract mode, and 14,000 frames through the menus into a
-race. Mesen marks every byte of every instruction the CPU actually executed,
-with the M/X widths it had there. That is ground truth in one direction:
-executed bytes the map calls data are certainly wrong; map code that was not
-executed is merely untested.
+**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 6 minutes):
+20,000 frames of attract mode, 14,000 frames through the option screens, and
+16,000 frames of a race. Mesen marks every byte of every instruction the CPU
+actually executed, with the M/X widths it had there. That is ground truth in
+one direction: executed bytes the map calls data are certainly wrong; map code
+that was not executed is merely untested.
 
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| call graph only (`--baseline`) | 78.9% of 70,718 | 1 | 1 |
+| call graph only (`--baseline`) | 77.8% of 73,657 | 1 | 1 |
 | trace seeds only | 97.2% of 70,718 | 1 | 1 |
-| trace seeds + traced widths | **100%** of 70,718 | 0 | 0 |
-| the same map, one bank's trace input withheld | 80.3% of 70,585 | 0 | 0 |
+| trace seeds + traced widths | **100%** of 73,657 | 0 | 0 |
+| the same map, one bank's trace input withheld | 79.2% of 73,524 | 0 | 0 |
 
 The last row is the honest one. 100% is in-sample: the map is scored on the
 same log it was built from, and inserting executed bytes can only raise that
 number. Withholding one bank's seeds *and* widths and scoring that bank gives
-80.3% — that is what the method can do on gameplay nobody recorded, and it is
-the figure to compare against `--baseline` (78.9%) when deciding whether a new
+79.2% — that is what the method can do on gameplay nobody recorded, and it is
+the figure to compare against `--baseline` when deciding whether a new
 recording is worth making.
 
 `make trace-check` prints this per bank. Inputs from the logs:
 
 * `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
-  executed, with their traced widths.
-* `data/trace_widths.txt` — the M/X widths of **all 70,723 executed bytes**.
+  executed, with their traced widths (2,368 of them).
+* `data/trace_widths.txt` — the M/X widths of **all 73,657 executed bytes**,
+  run-length encoded to under a kilobyte.
 
 Three mechanisms consume them, and each exists because the one before it left
 a proven error behind:
@@ -217,9 +219,8 @@ a proven error behind:
    applied after the descent, never before: an executed byte is certainly
    code, a byte no recording reached is not certainly data.
 
-What that changed against the previous commit: +235 instructions in bank `$01`,
-+194 in `$02`, +78 in `$05`, +231 in `$06`, and in bank `$00` three
-instructions replaced by the traced ones — nothing lost.
+The race recording matters most for bank `$02`: it took that bank from 88% to
+92% and added 2,230 executed bytes the menu recordings never reach.
 
 What the trace says about the earlier yardstick: the bank `$00` "oracle" (the
 `recomp.py --auto-seeds` slices, which seed from any `20 xx xx` byte
@@ -245,15 +246,14 @@ Two asar traps that a trace-driven map walks into, both now handled in
 
 Still open:
 
-* bank `$06` is 5% covered: the executed block at `$DD85-$E3xx` is in, but
-  the rest of that bank never ran in these recordings.
-* no confirmed race yet — the scripted menus stop at the championship screen,
-  so race code is probably under-traced. `$01` covers 93% of what ran and
-  `$02` 99%, but both banks are executed from top to bottom in a race and
-  are far from fully mapped.
-* banks `$04`, `$06`, `$07`-$1F are still almost entirely data — nothing in
-  the call graph or the recordings reaches them, so the DSP-4 program in
-  particular is untouched.
+* bank `$06` is 5% covered and `$04` 2%: nothing in the call graph or the
+  three recordings reaches most of them, so the DSP-4 program in particular is
+  untouched.
+* banks `$01` (34%), `$03` (48%), `$05` (56%) and `$0A` (35%) are executed and
+  only partly mapped — the rest of their code needs a longer recording (or a
+  different path through the game), not a better heuristic.
+* one lap of one track was driven. The shop, the other tracks and 2-player
+  mode are still unrecorded.
 
 A plain linear sweep also invents jump tables out of tile data — it "found" a
 57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern

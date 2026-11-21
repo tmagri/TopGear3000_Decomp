@@ -116,9 +116,10 @@ The code map is checked against what the game really executes.
 2. Copy the DSP-4 firmware into Mesen's firmware folder:
    `cp baserom/firmware/dsp4.* ~/Library/Application\ Support/Mesen2/Firmware/`.
    Without it the game hangs forever at `$80:8088` polling the DSP-4.
-3. `make trace` records `build/trace/attract.cdl` and
-   `build/trace/menus_race.cdl` headlessly, then rewrites both committed inputs
-   `bankmap.py` reads:
+3. `make trace` records three runs headlessly — `build/trace/attract.cdl`
+   (20,000 frames, no input), `menus_race.cdl` (14,000 frames through the
+   option screens) and `race.cdl` (16,000 frames of actually driving a race) —
+   then rewrites both committed inputs `bankmap.py` reads:
    * `data/trace_seeds.txt` — executed jump targets and subroutine entries
      (`--export`), used as entry points ahead of the call graph.
    * `data/trace_widths.txt` — the M/X widths of every executed byte
