@@ -75,7 +75,8 @@ TopGear3000/
 │   └── dsp4/
 │       ├── dsp4_hle.asm    ← DSP-4 High-Level Emulation stubs
 ├── tools/
-│   ├── disasm65816.py      ← Recursive disassembler (follows JSR/JSL/RTL)
+│   ├── recomp.py           ← Region recompiler: descent + asar emitter + byte check
+│   ├── disasm65816.py      ← Linear dumper (spot checks only, no recursion)
 │   ├── verify_rom.py       ← SHA-1 + checksum validator
 │   ├── extract_spc.py      ← Dump SPC700 audio data
 │   └── gen_header.py       ← Regenerate SNES header bytes
@@ -119,15 +120,31 @@ bash scripts/setup_tools.sh
 # 3. Verify ROM integrity
 python3 tools/verify_rom.py
 
-# 4. Run initial disassembly scaffold
-python3 tools/disasm65816.py
+# 4. Recompile a region and prove it byte-exact
+python3 tools/recomp.py --bank 00 --start 8373 --end 8807 \
+    --seed 8373:16/16 --auto-seeds --verify
 
-# 5. Build (once source is complete)
+# 5. Build the whole ROM from source
 make
 
 # 6. Verify output matches original
 make verify
 ```
+
+---
+
+## Current State
+
+| Bank | Source coverage | Verified |
+|---|---|---|
+| `$00` | `$8000-$FFFF` complete — boot, PPU/DMA library, main engine, header | ✅ byte-exact |
+
+Bank `$00` was the first bank recompiled end to end: `$8000-$8372` (boot and
+system subroutines), `$8373-$8806` (PPU/DMA helpers, OAM renderer, number and
+string formatters, division, PRNG), `$8807-$89DA` (NMI and IRQ handlers) and
+`$89DB-$FFBF` (main game engine, 8,837 instructions), plus the header and
+vectors. `make` reassembles to the original SHA-1; `make recomp-check`
+re-proves both generated slices on demand.
 
 ---
 

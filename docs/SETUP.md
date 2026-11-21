@@ -45,16 +45,33 @@ bash scripts/setup_tools.sh
 | Node.js >= 18 | For `mcp-snes` simple setup | [nodejs.org](https://nodejs.org) |
 | `aiohttp` | Python MCP HTTP transport | `pip3 install aiohttp` |
 
-## 3. Generating the Disassembly Scaffold
+## 3. Recompiling ROM regions
+
+Banks are recompiled one address range at a time, and every range is proved
+byte-exact before it is committed:
 
 ```bash
-make disasm
+# see which call sites target a range (seed candidates)
+python3 tools/recomp.py --bank 00 --start 89DB --end FFC0 --scan
+
+# emit source, reassemble it, and byte-compare against the ROM
+python3 tools/recomp.py --bank 00 --start 8373 --end 8807 \
+    --seed 8373:16/16 --auto-seeds --verify \
+    --out src/asm/bank00/ppu_dma_render.asm
+
+# or through make
+make recomp BANK=00 START=8373 END=8807 SEED=8373:16/16 OUT=src/asm/bank00/x.asm
+make recomp-check      # re-verify every slice already checked in
 ```
 
-This runs `tools/disasm65816.py` which:
-1. Reads `baserom/baserom.sfc`
-2. Follows execution from RESET/NMI/IRQ vectors
-3. Writes annotated `.asm` stub files to `src/asm/bank00/`, etc.
+`tools/disasm65816.py` is only a linear dumper for spot checks (`make disasm`).
+It does **not** recurse through JSR/JSL and does **not** write files, so it
+cannot produce the bank sources. `tools/recomp.py` does: recursive descent from
+explicit entry points, M/X width tracking, labels on real instruction starts,
+`db` runs for tables and graphics, and an `assert pc() == end` guard.
+
+Read what it emits. A guessed width can reassemble perfectly while an operand
+reads oddly; the bytes must stay, the annotation should be corrected.
 
 ## 4. Building (once source is annotated)
 

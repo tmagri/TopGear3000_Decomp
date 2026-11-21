@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -78,11 +78,34 @@ dsp4-vectors: $(BUILD_DIR)/dsp4_harness
 	$(BUILD_DIR)/dsp4_harness gen $(BUILD_DIR)/dsp4_vectors
 
 # -------------------------------------------------------
-# Run the disassembler to generate initial ASM scaffold
+# Byte-exactness gate for recompiled source slices.
+# Every slice must still reassemble to the exact ROM bytes; the full-ROM
+# SHA-1 gate is `make verify`. Add a slice here when its source lands.
+recomp-check: check_baserom
+	@set -e; for slice in "8373 8807" "89DB FFC0"; do \
+		set -- $$slice; start=$${1}; end=$${2}; \
+		echo "--- bank 00:$$start-$$end"; \
+		$(PYTHON) $(TOOLS_DIR)/recomp.py --bank 00 --start $$start --end $$end \
+			--seed $$start:16/16 --auto-seeds --verify | tail -1; \
+	done
+
+# -------------------------------------------------------
+# Recompile one region: make recomp BANK=00 START=9000 END=9400 SEED=9000:16/16
+BANK  ?=
+START ?=
+END   ?=
+SEED  ?=
+recomp: check_baserom
+	@test -n "$(BANK)$(START)$(END)" || { echo "usage: make recomp BANK=00 START=9000 END=9400 SEED=9000:16/16 [OUT=path]"; exit 1; }
+	$(PYTHON) $(TOOLS_DIR)/recomp.py --bank $(BANK) --start $(START) --end $(END) \
+		--seed $(SEED) --auto-seeds --verify $(if $(OUT),--out $(OUT),--print)
+
+# -------------------------------------------------------
+# Run the linear dumper (tools/disasm65816.py) over the boot code as a
+# sanity check. NOTE: it does not recurse and does not write files, despite
+# what docs/SETUP.md used to say — use `make recomp` for real slices.
 disasm: check_baserom
-	@mkdir -p $(BUILD_DIR)
-	$(PYTHON) $(TOOLS_DIR)/disasm65816.py $(BASEROM) $(SRC_DIR)
-	@echo "Disassembly scaffold written to $(SRC_DIR)/"
+	$(PYTHON) $(TOOLS_DIR)/disasm65816.py $(BASEROM)
 
 # -------------------------------------------------------
 # Install tools (asar, python deps)

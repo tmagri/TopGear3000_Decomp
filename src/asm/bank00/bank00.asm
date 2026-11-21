@@ -6,13 +6,13 @@ org $0080A0
     incsrc "src/asm/bank00/subroutines.asm"
 
 org $008373
-    incbin "baserom/banks/bank00.bin":$0373..$0807
+    incsrc "src/asm/bank00/ppu_dma_render.asm"
 
 org $008807
     incsrc "src/asm/bank00/interrupts.asm"
 
 org $0089DB
-    incbin "baserom/banks/bank00.bin":$09DB..$7FC0
+    incsrc "src/asm/bank00/engine.asm"
 
 org $00FFC0
     incsrc "src/asm/header.asm"
