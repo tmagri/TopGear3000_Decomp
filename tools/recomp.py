@@ -148,6 +148,9 @@ class Region:
         self.indirect = []    # (addr, mnem, table) — jump tables, not code
         self._own = {}        # byte -> instruction start
         self._root = {}       # instruction start -> seed index
+        self.blocked = set()  # sources whose flow successors are not followed
+        self.leaks = []       # (addr, why) a path ended without a terminator
+        self.prefix = "loc"   # asar label prefix (labels are global across a build)
         self._cur = -1
         self._queue = []
 
@@ -191,6 +194,7 @@ class Region:
                     self.conflicts.append((addr, (existing.m, existing.x), (m, x), src))
                 return
             if addr + 4 > self.end:
+                self.leaks.append((addr, "no room for an instruction"))
                 return
             insn = decode(self.data, addr, m, x)
             self.code[addr] = insn
@@ -199,6 +203,7 @@ class Region:
                 self._own[byte] = addr
             nxt = addr + insn.length
             if nxt > self.end:
+                self.leaks.append((addr, "instruction runs past the end"))
                 return
 
             mn, tgt = insn.mnem, insn.target()
@@ -211,6 +216,15 @@ class Region:
                 # successors cannot be known without reading the table.
                 self.indirect.append((addr, mn, tgt))
                 return
+            if mn in FLOW and addr in self.blocked:
+                # This instruction's successor is the one that produced a
+                # suspect opcode or an overlap, so stop following it: the
+                # instruction stays, the bad edge does not.
+                if mn in UNCONDITIONAL:
+                    return
+                m, x = widths_after(insn, m, x)
+                addr = nxt
+                continue
             if mn in FLOW:
                 new_m, new_x = widths_after(insn, m, x)
                 if isinstance(tgt, tuple):
@@ -233,6 +247,8 @@ class Region:
                 return
             m, x = widths_after(insn, m, x)
             addr = nxt
+        else:
+            self.leaks.append((addr, "flow runs past the end"))
 
     # -- queries -----------------------------------------------------------
     def code_bytes(self):
@@ -245,11 +261,18 @@ class Region:
 # ---------------------------------------------------------------------------
 # emission
 # ---------------------------------------------------------------------------
-def label(addr):
-    return f"loc_{addr:04X}"
+def label(addr, prefix="loc"):
+    """Label for one instruction start.
+
+    `prefix` matters: asar labels are global, so a bank-$00 `loc_8A1F` and a
+    bank-$01 `loc_8A1F` are the same symbol. Files from different banks must
+    use different prefixes or the assembler resolves a branch to the wrong
+    bank. `emit` takes the prefix from the slice.
+    """
+    return f"{prefix}_{addr:04X}"
 
 
-def fmt_operand(insn, labels, bank):
+def fmt_operand(insn, labels, bank, prefix="loc"):
     b, mode = insn.operand, insn.mode
     if mode in ("i", "A"):
         return ""
@@ -259,7 +282,7 @@ def fmt_operand(insn, labels, bank):
         tgt = insn.target()
         # a target in the middle of an instruction cannot carry a label; the
         # numeric form assembles to the same displacement
-        return label(tgt) if tgt in labels else f"${tgt:04X}"
+        return label(tgt, prefix) if tgt in labels else f"${tgt:04X}"
     if mode == "dp":
         return f"(${b[0]:02X})" if insn.mnem == "PEI" else f"${b[0]:02X}"
     if mode == "dp_x":
@@ -284,7 +307,7 @@ def fmt_operand(insn, labels, bank):
         # 16-bit direct address: a position label is byte-identical
         val = int.from_bytes(b, "little")
         if insn.mnem in (UNCONDITIONAL | CALLS) and val in labels:
-            return label(val)
+            return label(val, prefix)
         return f"${val:04X}"
     if mode == "abs_x":
         return f"${int.from_bytes(b, 'little'):04X},X"
@@ -301,13 +324,32 @@ def fmt_operand(insn, labels, bank):
         return f"(${int.from_bytes(b, 'little'):04X})"
     if mode == "indx":
         val = int.from_bytes(b, "little")
-        return f"({label(val)},X)" if insn.mnem in UNCONDITIONAL and val in labels \
+        return f"({label(val, prefix)},X)" if insn.mnem in UNCONDITIONAL and val in labels \
             else f"(${val:04X},X)"
     if mode == "indl":
         return f"[${int.from_bytes(b, 'little'):04X}]"
     if mode == "block":
         return f"${b[0]:02X},${b[1]:02X}"
     return " ".join(f"${v:02X}" for v in b)
+
+
+class Slice:
+    """Everything emit()/verify() need, whether it came from descent or from
+    the linear defrag."""
+
+    def __init__(self, data, bank, start, end, code, labels=None, tables=None):
+        self.data, self.bank = data, bank
+        self.start, self.end = start, end
+        self.code = code
+        self.labels = labels or set()
+        self.tables = tables or {}       # table address -> [entry addresses]
+        # asar labels are global, so slices from different banks must not share
+        # a namespace. `recomp.py` keeps "loc" for the one-bank slices it has
+        # always written; bankmap.py passes "loc_bNN".
+        self.prefix = "loc"
+
+    def code_bytes(self):
+        return sum(i.length for i in self.code.values())
 
 
 def emit(region, header):
@@ -320,14 +362,15 @@ def emit(region, header):
         insn = region.code.get(addr)
         if insn is not None:
             if addr in labellable:
-                out.append(f"{label(addr)}:")
-            text = f"    {insn.mnem:<4} {fmt_operand(insn, labellable, region.bank)}".rstrip()
+                out.append(f"{label(addr, region.prefix)}:")
+            text = ("    " + f"{insn.mnem:<4} "
+                    + fmt_operand(insn, labellable, region.bank, region.prefix)).rstrip()
             raw = " ".join(f"{v:02X}" for v in insn.raw)
             note = ""
             tgt = insn.target()
             if isinstance(tgt, tuple) and (tgt[0] & 0x7F) == (region.bank & 0x7F) \
                     and tgt[1] in labellable:
-                note = f"  -> {label(tgt[1])}"
+                note = f"  -> {label(tgt[1], region.prefix)}"
             out.append(f"{text:<30}; ${addr:04X}: {raw}{note}")
             addr += insn.length
             continue
@@ -343,7 +386,7 @@ def emit(region, header):
                     stop = probe
                     break
             if pos in labellable:
-                out.append(f"{label(pos)}:")
+                out.append(f"{label(pos, region.prefix)}:")
             chunk = min(16, stop - pos)
             values = region.data[pos:pos + chunk]
             out.append(f"    db {','.join('$%02X' % v for v in values):<48}; ${pos:04X}")
@@ -351,8 +394,106 @@ def emit(region, header):
         addr = run_end
 
     out.append("")
-    out.append(f"assert pc() == ${region.bank:02X}{region.end:04X}")
+    # The end label is per-bank as well: asar labels are global, and two
+    # included slices both defining __rc_end would make the second assert
+    # compare against the first bank's address.
+    end_label = f"__rc_end_{region.bank:02X}"
+    out.append(f"{end_label}:")
+    out.append(f"assert pc() == {end_label}")
+    # The end address is written out in full, not as `base + size`: asar takes
+    # `$018000 + 32768` as $018000 plus a *bank* increment and silently asserts
+    # the wrong thing.
+    # $018000 + 32768 is $020000 in bank terms; for a whole bank the end
+    # address is the next bank's base, which asar writes as six digits.
+    out.append(f"assert {end_label} == ${(region.bank << 16) + region.end:06X}")
     return "\n".join(out) + "\n"
+
+
+
+
+# ---------------------------------------------------------------------------
+# linear defrag: decode every byte range that parses cleanly
+# ---------------------------------------------------------------------------
+def sweep_block(data, off, end, taken, tables=None, max_insns=4000):
+    """Linear decode from `off`.
+
+    Accepts the block only if every instruction is plausible and the block ends
+    at a terminator (RTS/RTL/RTI/STP/WAI), at an unconditional jump, or at code
+    that is already `taken`. One suspect opcode anywhere rejects the block.
+
+    This is the tool for a bank with no dependable entry points: code and
+    tables are interleaved, so descent has nothing to hold on to, but almost no
+    real code contains BRK/COP/WDM. Every accepted byte is decoded exactly
+    once, so the result is a partition — which is what `emit` needs.
+    """
+    code = {}
+    addr = off
+    insns = 0
+    tail_jumps = 0
+    while off <= addr < end:
+        if addr in taken or addr in code:
+            break
+        if addr + 4 > end:
+            return None
+        insn = decode(data, addr, 16, 16)
+        if insn.mnem in SUSPECT or addr + insn.length > end:
+            return None
+        code[addr] = insn
+        insns += 1
+        nxt = addr + insn.length
+        if insn.mnem in TERMINATORS:
+            return code if insns >= 3 else None
+        if insn.mnem in UNCONDITIONAL:
+            tgt = insn.target()
+            if insn.mode in ("ind", "indx", "indl"):
+                # JMP (abs) / JMP (abs,X) / JML [abs]: the successors are in a
+                # pointer or a dispatch table, so the block ends here.
+                if isinstance(tgt, int) and 0x8000 <= tgt < end and tables is not None:
+                    entries = table_entries(data, tgt)
+                    if entries:
+                        tables[tgt] = entries
+                return code if insns >= 3 else None
+            if isinstance(tgt, tuple) or not (off <= tgt < end) or tgt <= addr:
+                return code if insns >= 3 else None
+            tail_jumps += 1
+            if tail_jumps > 8:
+                return None
+        addr = nxt
+    return code if insns >= 3 else None
+
+
+def linear_map(data, bank, start, end):
+    """Sweep [start, end): returns (code, blocks, rejected, tables) — `code` is
+    a partition, every other byte stays data."""
+    taken = {}                                  # byte -> instruction start
+    blocks = []
+    tables = {}
+    rejected = 0
+    for off in range(start, end):
+        if off in taken:
+            continue
+        got = sweep_block(data, off, end, taken, tables)
+        if not got:
+            rejected += 1
+            continue
+        for addr, insn in got.items():
+            for byte in range(addr, addr + insn.length):
+                taken[byte] = addr
+        blocks.append((off, len(got), sum(i.length for i in got.values())))
+    code = {addr: decode(data, addr, 16, 16) for addr in sorted(set(taken.values()))}
+    return code, blocks, rejected, tables
+
+
+def table_entries(data, addr, limit=256):
+    """Consecutive in-bank words at `addr`: a JMP (abs,X) dispatch table."""
+    out = []
+    while len(out) < limit and addr + 2 <= 0x10000:
+        word = data[addr] | (data[addr + 1] << 8)
+        if not (0x8000 <= word < 0x10000):
+            break
+        out.append(word)
+        addr += 2
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -451,9 +592,13 @@ def report(region, bank, start, end, seeds, dropped, text):
               if src[1] else
               f"  width conflict ${addr:04X}: M{old[0]}/X{old[1]} vs M{new[0]}/X{new[1]}")
     if region.indirect:
+        def _fmt(t):
+            if isinstance(t, tuple):
+                return f"${t[0]:02X}:{t[1]:04X}" if isinstance(t[0], int) else f"${t[1]:04X}"
+            return f"${t:04X}"
         tables = sorted({t for _a, _m, t in region.indirect if isinstance(t, int)})
         print(f"  {len(region.indirect)} indirect jump(s) end a path: "
-              + ", ".join(f"${a:04X} {m} ${t:04X}" for a, m, t in region.indirect[:6]))
+              + ", ".join(f"${a:04X} {m} {_fmt(t)}" for a, m, t in region.indirect[:6]))
         if tables:
             print(f"    jump table(s) at {', '.join(f'${t:04X}' for t in tables[:8])}"
                   " stay data until enumerated")

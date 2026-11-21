@@ -73,6 +73,39 @@ explicit entry points, M/X width tracking, labels on real instruction starts,
 Read what it emits. A guessed width can reassemble perfectly while an operand
 reads oddly; the bytes must stay, the annotation should be corrected.
 
+### 3b. Whole banks (tools/bankmap.py)
+
+`recomp.py` needs entry points you already know. For a bank where you do not,
+`tools/bankmap.py` derives them: hardware vectors first, then every JSR/JMP/
+JSL/JML anywhere in the ROM whose target is in ROM, then every `(abs,X)` dispatch
+table, iterated until nothing new is accepted.
+
+```bash
+python3 tools/bankmap.py                 # rebuild the map, write build/codemap/
+python3 tools/bankmap.py --report        # + what is left as data, per bank
+python3 tools/bankmap.py --emit 01 --force   # one bank -> src/asm/bank01/
+make codemap                             # every bank + SHA-1 check
+```
+
+A candidate entry point is accepted only if its own path parses cleanly (no
+`BRK`/`COP`/`WDM`/`STP`, no instruction running off the end of the bank) and
+ends at `RTS`/`RTL`/`RTI`, an unconditional jump, or already-decoded code.
+Anything it gains through that entry point may carry up to
+`max(3, instructions/50)` width conflicts or dead ends, because a wrong guess
+deep inside a function costs a few instructions — cutting it off instead
+orphans whole banks.
+
+Three asar traps that silently produce a wrong build, all handled in the
+emitters:
+
+* `assert pc() == $018000 + 32768` is **not** the sum — asar reads it as a bank
+  increment. Emit the six-digit end address.
+* Labels are global across a whole build. Two banks both defining `loc_8A1F`
+  makes a branch resolve into the wrong bank, so each slice has its own prefix
+  (`loc_b01_`) and its own end label (`__rc_end_01`).
+* `db` runs are padded to 16 bytes; that is cosmetic, but a line-level diff
+  against the ROM is then readable.
+
 ## 4. Building (once source is annotated)
 
 ```bash

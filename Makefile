@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -88,6 +88,16 @@ recomp-check: check_baserom
 		$(PYTHON) $(TOOLS_DIR)/recomp.py --bank 00 --start $$start --end $$end \
 			--seed $$start:16/16 --auto-seeds --verify | tail -1; \
 	done
+	@echo "--- whole-bank slices (tools/bankmap.py)"
+	@$(PYTHON) $(TOOLS_DIR)/bankmap.py --no-write --quiet --emit-check
+
+# -------------------------------------------------------
+# Rebuild the whole-ROM code map and re-emit every bank slice.
+# The map is derived: descent from vectors and call sites, so this regenerates
+# src/asm/bankNN/bankNN_code.asm and proves each one byte-exact.
+codemap: check_baserom
+	$(PYTHON) $(TOOLS_DIR)/bankmap.py --emit all --force
+	@$(MAKE) --no-print-directory verify
 
 # -------------------------------------------------------
 # Recompile one region: make recomp BANK=00 START=9000 END=9400 SEED=9000:16/16

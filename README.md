@@ -76,6 +76,7 @@ TopGear3000/
 │       ├── dsp4_hle.asm    ← DSP-4 High-Level Emulation stubs
 ├── tools/
 │   ├── recomp.py           ← Region recompiler: descent + asar emitter + byte check
+│   ├── bankmap.py          ← Whole-ROM code map: vectors -> call graph -> jump tables
 │   ├── disasm65816.py      ← Linear dumper (spot checks only, no recursion)
 │   ├── verify_rom.py       ← SHA-1 + checksum validator
 │   ├── extract_spc.py      ← Dump SPC700 audio data
@@ -124,10 +125,13 @@ python3 tools/verify_rom.py
 python3 tools/recomp.py --bank 00 --start 8373 --end 8807 \
     --seed 8373:16/16 --auto-seeds --verify
 
-# 5. Build the whole ROM from source
+# 5. Rebuild the whole-ROM code map and every bank slice, then SHA-1
+make codemap
+
+# 6. Build the whole ROM from source
 make
 
-# 6. Verify output matches original
+# 7. Verify output matches original
 make verify
 ```
 
@@ -135,16 +139,66 @@ make verify
 
 ## Current State
 
-| Bank | Source coverage | Verified |
-|---|---|---|
-| `$00` | `$8000-$FFFF` complete — boot, PPU/DMA library, main engine, header | ✅ byte-exact |
+| Bank | Code bytes | Data bytes | Verified |
+|---|---|---|---|
+| `$00` | 19,739 (60%) | 13,029 | ✅ byte-exact |
+| `$01` | 7,027 (21%) | 25,741 | ✅ byte-exact |
+| `$02` | 28,007 (85%) | 4,761 | ✅ byte-exact |
+| `$03` | 11,511 (35%) | 21,257 | ✅ byte-exact |
+| `$04` | 629 (1%) | 32,139 | ✅ byte-exact |
+| `$05` | 12,300 (37%) | 20,468 | ✅ byte-exact |
+| `$06` | 289 (0%) | 32,479 | ✅ byte-exact |
+| `$0A` | 11,333 (34%) | 21,435 | ✅ byte-exact |
+| `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
-Bank `$00` was the first bank recompiled end to end: `$8000-$8372` (boot and
-system subroutines), `$8373-$8806` (PPU/DMA helpers, OAM renderer, number and
-string formatters, division, PRNG), `$8807-$89DA` (NMI and IRQ handlers) and
-`$89DB-$FFBF` (main game engine, 8,837 instructions), plus the header and
-vectors. `make` reassembles to the original SHA-1; `make recomp-check`
-re-proves both generated slices on demand.
+Every bank now assembles from `src/asm/`, and `make` matches the original
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 90,835 of the ROM's
+1,048,576 bytes are decoded as instructions; the rest is tables, text, graphics
+and the DSP-4 program, and is emitted as `db` runs so the bytes stay exact.
+
+Two different tools made this:
+
+* `tools/recomp.py` — one region at a time, recursive descent from explicit
+  entry points, used for bank `$00`'s annotated slices.
+* `tools/bankmap.py` — the whole ROM at once: descent from the hardware
+  vectors, then from every call site anywhere in the ROM, then from every
+  `JMP (abs,X)` dispatch table, iterated to a fixed point. It writes
+  `build/codemap/bankNN.json` and emits `src/asm/bankNN/bankNN_code.asm`.
+
+How much of the map you can trust is measured, not asserted. Bank `$00` has an
+independently reviewed map (the committed slices), so the tool was run against
+it as an oracle:
+
+| Method | wrong bytes it claims | code it misses | right instructions |
+|---|---|---|---|
+| recursive descent (`bankmap.py`) | 11% | 20% | 79% |
+| linear sweep from `$8000` | 25% | — | 75% |
+
+A plain linear sweep also invents jump tables out of tile data — it "found" a
+57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern
+table. That is why the map is descent-driven and why a candidate entry point
+must parse cleanly on its own path before anything reachable from it is
+accepted.
+
+### What is in bank `$01`
+
+Bank `$01` is the part-shop and presentation bank. Four code regions came out
+of the map, and the data between them is now labelled by what it obviously is:
+
+| Range | Bytes | Content |
+|---|---|---|
+| `$80D0-$8A49` | 2,426 | Boot/init helper chain (unrolled `ASL`/`LSR`/`ROR` bit loops); reached from `$00:89D1` |
+| `$DBAC-$E702` | 2,902 | Text/graphics drawing for the shop and the intro; heavy `STA` of long-addressed VRAM writes |
+| `$F887-$FDED` | 1,383 | Shop logic; 12-entry dispatch table at `$F876` |
+| `$ADAD-$AE24`, `$A305` | 145 | Small utilities, one `JSL` into bank `$1D` |
+| `$8A4A-$A304`, `$AE25-$DBAB` | 18,000 | Tile, palette and layout data |
+| `$B100-$BC00` | — | Part-shop text: armor, gearboxes, tires, engines (`Cyber Space III`, `FT8 Pulse 290 bhp`, `Max revs 5500 rpm`) |
+| `$D4C3-$D66D` | — | Result strings: `DID NOT FINISH`, `FAILED TO QUALIFY`, `SECRET BONUS A`-`E` |
+| `$D753-$D98A` | — | The intro story text ("Once every millennium, one of the greatest events in the galaxy begins…") |
+
+`$C16B` holds `ABCDEFGHIJKLMNOPQRSTUVWXYZ!. ` — the same character-remap layout
+bank `$00`'s string renderer uses, which is a good cross-check that the two
+banks talk to each other through the expected table format.
 
 ---
 

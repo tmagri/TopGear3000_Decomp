@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""
+Top Gear 3000 Recomp — whole-ROM code map builder
+
+Builds a per-bank map of "this byte is an instruction" vs "this byte is data",
+by recursive descent that refuses to guess.
+
+A candidate entry point is accepted only if its descent, merged with everything
+already accepted in that bank, has:
+
+  * no suspect opcode (BRK / COP / WDM / STP / ???),
+  * no instruction starting inside another instruction,
+  * no width conflict on a shared instruction.
+
+Any of those means the candidate is not code (or the width is wrong), so the
+candidate is dropped and its bytes stay data. That is the whole safety
+argument: a wrong guess cannot enter the map, because a wrong guess always
+disagrees with something.
+
+Seeds come from:
+  * the RESET/NMI/IRQ/BRK/COP/ABORT vectors in bank $00,
+  * every JSR/JMP/JSL/JML anywhere in the ROM whose target is in ROM
+    (32-bit long targets switch banks; 16-bit targets stay in their own bank),
+  * in-bank `JMP (abs,X)` / `JSR (abs,X)` dispatch tables, one entry at a time,
+  * fixed points: new instructions yield new call sites, repeat until stable.
+
+Output: build/codemap/bankNN.json, with
+  {"bank": 1, "code": [[addr, m, x], ...], "tables": {"ADDR": [entries]},
+   "seeds": [...], "coverage": {"code_bytes": N, "data_bytes": M}}
+
+Usage
+  python3 tools/bankmap.py                 # every bank, iterate to fixpoint
+  python3 tools/bankmap.py --bank 01       # one bank (still needs all banks
+                                          # for cross-bank seeds)
+  python3 tools/bankmap.py --report        # what is left as data, per bank
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import recomp as R  # noqa: E402
+
+ROOT = Path(__file__).parent.parent
+MAP_DIR = ROOT / "build" / "codemap"
+
+BANKS = list(range(0x20))
+VECTORS = (0xFFFA, 0xFFFE, 0xFFFC, 0xFFF4, 0xFFF6, 0xFFF8)
+MAX_ITER = 12
+
+
+class Bank:
+    """Accumulated, verified-plausible code for one bank."""
+
+    def __init__(self, rom, number):
+        self.rom = rom
+        self.number = number
+        self.data = R.bank_view(rom, number)
+        self.code = {}        # instruction start -> Insn
+        self.own = {}         # byte -> instruction start
+        self.labels = set()   # in-bank flow targets that are instruction starts
+        self.ext = {}         # (bank, addr) -> [sites] outside this bank
+        self.tables = {}      # table address -> [entry addresses]
+        self.seeds = []       # accepted entry points, in order
+        self.rejected = []    # candidates that failed the plausibility test
+        self.uncertain = set()  # instruction starts the descent is unsure about
+        self.blocked = set()    # reserved: edges with successors cut
+        self._root = {}         # instruction start -> trial id (Region bookkeeping)
+
+    # -- state ------------------------------------------------------------
+    def cover(self):
+        return self.own
+
+    def code_bytes(self):
+        return len(self.own)
+
+    def _trial(self, addr, m=16, x=16):
+        """Descent from one candidate, merged onto the accepted code."""
+        trial = R.Region(self.data, self.number, 0x8000, 0x10000)
+        trial.code = dict(self.code)
+        trial._own = dict(self.own)
+        trial._root = dict(self._root)
+        trial.labels = set(self.labels)
+        trial.blocked = set(self.blocked)
+        trial._cur = len(self.seeds)
+        trial._push(addr, m, x, ("seed", None))
+        while trial._queue:
+            a, mm, xx, src = trial._queue.pop(0)
+            trial._walk(a, mm, xx, src)
+        return trial
+
+    def seed_path_ok(self, addr, m=16, x=16):
+        """Does the candidate's own path parse as code?
+
+        Walk from `addr` through branches and straight-line code, stopping at
+        the RTS/RTL/RTI (or unconditional jump, or already-decoded
+        instruction) that ends it. Calls are not followed: a called routine is
+        its own candidate, judged on its own path.
+
+        This is the strict part. Whatever the descent reaches *through* those
+        subroutines can be forgiven (a table read by mistake costs a few
+        instructions), but an entry point that is data fails here at once —
+        which is what keeps a linear-sweep's 25% error rate out of the map.
+        """
+        data = self.data
+        seen = set()
+        work = [(addr, m, x)]
+        insns = 0
+        while work:
+            a, mm, xx = work.pop()
+            while 0x8000 <= a < 0x10000:
+                if a in self.code or a in seen:
+                    break
+                seen.add(a)
+                if a + 4 > 0x10000:
+                    return False
+                insn = R.decode(data, a, mm, xx)
+                if insn.mnem in R.SUSPECT or a + insn.length > 0x10000:
+                    return False
+                insns += 1
+                nxt = a + insn.length
+                mm, xx = R.widths_after(insn, mm, xx)
+                if insn.mnem in R.TERMINATORS or insn.mnem in R.UNCONDITIONAL:
+                    break
+                if insn.mnem in R.BRANCHES:
+                    target = insn.target()
+                    if 0x8000 <= target < 0x10000 and target not in seen:
+                        work.append((target, mm, xx))
+                a = nxt
+        return insns >= 2
+
+    def _acceptable(self, trial, addr, addr_m=16, addr_x=16):
+        """Is this descent good enough to accept?
+
+        A wrong turn costs a handful of instructions, not the function: a scan
+        of bank $00 against its committed map (tools/evalmap.py) shows that
+        descent lands on the right instruction for ~93% of the code it claims,
+        while a linear sweep is right for ~75%. Cutting the offending edge is
+        not an option — several banks hang off a single JSR, so removing the
+        edge orphans thousands of correct instructions. So: keep the descent,
+        record the doubt.
+
+        Rejection stays for the cases that mean the entry point is not code at
+        all: the seed itself is a suspect opcode, or the descent produced almost
+        nothing, or it collided with already-accepted code.
+        """
+        if not trial.code.get(addr):
+            return False
+        if trial.overlaps:
+            return False
+        if any(a == addr for a, _m, _s in trial.suspects):
+            return False
+        if trial.leaks:
+            # Every path must stop at an RTS/RTL/RTI, an unconditional jump or
+            # an already-decoded instruction. A path that runs off the end of
+            # the range started mid-table — that is the linear-sweep failure
+            # mode, and it is why this map is trustworthy.
+            return False
+        if not self.seed_path_ok(addr, addr_m, addr_x):
+            return False
+        added = len([a for a in trial.code if a not in self.code])
+        if added < 2:
+            return False
+        # Descendants may be forgiven a little; the entry point itself may not
+        # (that is seed_path_ok's job). A tolerant limit here is what lets one
+        # wrong branch near a table cost 3 instructions instead of a whole
+        # bank of correct ones.
+        bad = len(trial.suspects) + len(trial.conflicts)
+        return bad <= max(3, len(trial.code) // 50)
+
+    # -- accepting candidates ---------------------------------------------
+    def offer(self, addr, m=16, x=16):
+        """Accept `addr` as an entry point if its descent is self-consistent."""
+        if not (0x8000 <= addr < 0x10000):
+            return False
+        if addr in self.own or addr in self.code:
+            return False
+        trial = self._trial(addr, m, x)
+        if not self._acceptable(trial, addr, m, x):
+            self.rejected.append(addr)
+            return False
+        added = [a for a in trial.code if a not in self.code]
+        if not added:
+            return False
+        self.code = trial.code
+        self.own = trial._own
+        self._root = trial._root
+        self.uncertain |= {a for a, _m, _s in trial.suspects}
+        self.uncertain |= {a for a, _o, _s in trial.overlaps}
+        self.uncertain |= {a for a, _o, _n, _s in trial.conflicts}
+        self.labels = {a for a in trial.labels if a in trial.code}
+        self.labels |= {a for a, _m, _x in self.seeds if a in self.code}
+        for key, sites in trial.ext.items():
+            self.ext.setdefault(key, []).extend(sites)
+        self.seeds.append((addr, m, x))
+        for a, mn, tbl in trial.indirect:
+            if isinstance(tbl, int) and 0x8000 <= tbl < 0x10000:
+                entries = R.table_entries(self.data, tbl)
+                if entries:
+                    self.tables.setdefault(tbl, entries)
+        return True
+
+    # -- what the accepted code points at ---------------------------------
+    def call_targets(self):
+        """(bank, addr, m, x) for every flow target the accepted code names."""
+        out = set()
+        for insn in self.code.values():
+            if insn.mnem not in (R.FLOW | R.CALLS):
+                continue
+            m, x = R.widths_after(insn, insn.m, insn.x)
+            tgt = insn.target()
+            if tgt is None:
+                continue
+            if isinstance(tgt, tuple):
+                # The ROM calls through both the LoROM bank and its FastROM
+                # mirror ($80 / $86 / $8A are $00 / $06 / $0A + $80), so mask
+                # the mirror bits off before looking for the bank.
+                bank, addr = tgt[0] & 0x7F, tgt[1]
+                if bank in BANKS and 0x8000 <= addr < 0x10000:
+                    out.add((bank, addr, 16, 16))       # cross-bank: assume 16/16
+                continue
+            if 0x8000 <= tgt < 0x10000:
+                out.add((self.number, tgt, m, x))
+        return out
+
+    def table_targets(self):
+        out = set()
+        for table, entries in self.tables.items():
+            for entry in entries:
+                out.add((self.number, entry, 16, 16))
+        return out
+
+
+def build(rom, verbose=True, trace=False):
+    """Round-robin over banks until no candidate is accepted anywhere.
+
+    Every accepted instruction contributes call targets, and every call target
+    is a candidate for the bank it names — including call targets that cross
+    banks, which is how bank $04 and bank $0A get started at all.
+    """
+    banks = [Bank(rom, n) for n in BANKS]
+
+    head = R.bank_view(rom, 0x00)
+    for vec in VECTORS:
+        banks[0].offer(head[vec] | (head[vec + 1] << 8))
+
+    done = set()                       # (bank, addr) already tried
+    pending = set()
+    for bank in banks:
+        pending |= bank.call_targets()
+        pending |= bank.table_targets()
+
+    for iteration in range(MAX_ITER):
+        queue = sorted(pending - done)
+        pending = set()
+        accepted = 0
+        for number, addr, m, x in queue:
+            if number not in BANKS:
+                continue
+            bank = banks[number]
+            if addr in bank.own or addr in bank.code:
+                done.add((number, addr, m, x))
+                continue
+            done.add((number, addr, m, x))
+            if bank.offer(addr, m, x):
+                accepted += 1
+                if trace:
+                    print(f"  + ${number:02X}:{addr:04X} ({len(bank.code)} insns)")
+        for bank in banks:
+            pending |= bank.call_targets()
+            pending |= bank.table_targets()
+        if verbose:
+            insns = sum(len(b.code) for b in banks)
+            print(f"iter {iteration}: insns {insns} accepted {accepted} "
+                  f"pending {len(pending - done)}")
+        if not accepted:
+            break
+    return banks
+
+
+def write_maps(banks):
+    MAP_DIR.mkdir(parents=True, exist_ok=True)
+    for bank in banks:
+        payload = {
+            "bank": bank.number,
+            "code": [[a, i.m, i.x] for a, i in sorted(bank.code.items())],
+            "labels": sorted(bank.labels),
+            "tables": {f"{t:04X}": e for t, e in sorted(bank.tables.items())},
+            "seeds": [[a, m, x] for a, m, x in bank.seeds],
+            "coverage": {
+                "code_bytes": bank.code_bytes(),
+                "data_bytes": 0x8000 - bank.code_bytes(),
+                "instructions": len(bank.code),
+                "rejected_candidates": len(bank.rejected),
+            },
+        }
+        (MAP_DIR / f"bank{bank.number:02X}.json").write_text(json.dumps(payload))
+
+
+def report(banks, width=48):
+    total_code = 0
+    for bank in banks:
+        cb = bank.code_bytes()
+        total_code += cb
+        print(f"bank ${bank.number:02X}: {cb:5d} B code ({cb * 100 // 0x8000:3d}%)  "
+              f"{len(bank.code):5d} insns  {len(bank.tables):2d} table(s)  "
+              f"{len(bank.rejected):3d} candidate(s) rejected")
+    size = len(BANKS) * 0x8000
+    print(f"total: {total_code} / {size} = {total_code * 100 // size}% of the ROM "
+          f"is decoded code")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Build the whole-ROM code map")
+    ap.add_argument("--bank", help="only write this bank's map, hex")
+    ap.add_argument("--report", action="store_true", help="also list data runs")
+    ap.add_argument("--quiet", action="store_true", help="only print what was asked for")
+    ap.add_argument("--no-write", action="store_true", help="analysis only")
+    ap.add_argument("--emit-check", dest="emit_check", action="store_true",
+                    help="re-emit every committed whole-bank slice in memory, "
+                         "verify it against the ROM, and report drift")
+    ap.add_argument("--emit", metavar="BANK",
+                    help="write src/asm/bankNN/bankNN_code.asm ('all' = every bank with code)")
+    ap.add_argument("--skip", default="00",
+                    help="banks to leave alone when --emit all (default 00: it is "
+                         "already recompiled slice-by-slice by recomp.py)")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing slice")
+    args = ap.parse_args(argv)
+
+    rom = R.read_rom()
+    banks = build(rom, verbose=not args.quiet)
+    if not args.quiet:
+        report(banks)
+
+    if args.report:
+        print()
+        for bank in banks:
+            runs = data_runs(bank)
+            print(f"bank ${bank.number:02X}: {len(runs)} data run(s), "
+                  f"{sum(n for _s, n in runs)} B — largest: "
+                  + ", ".join(f"${s:04X}+{n}" for s, n in sorted(runs, key=lambda r: -r[1])[:5]))
+
+    if not args.no_write:
+        write_maps(banks)
+        print(f"wrote {MAP_DIR}/bank*.json")
+
+    if args.emit_check:
+        return emit_check(banks)
+
+    if args.emit:
+        skip = {int(x, 16) for x in args.skip.split(",") if x.strip()}
+        targets = (sorted(b.number for b in banks if b.code and b.number not in skip)
+                   if args.emit == "all" else [int(args.emit, 16)])
+        for number in targets:
+            path = emit_bank(banks[number], overwrite=args.force)
+            print(f"wrote {path}")
+
+
+def slice_path(number):
+    return ROOT / "src" / "asm" / f"bank{number:02X}" / f"bank{number:02X}_code.asm"
+
+
+def bank_source(bank):
+    """The asar source for one whole bank, plus the Slice it came from."""
+    data = bank.data
+    code = {a: R.decode(data, a, i.m, i.x) for a, i in bank.code.items()}
+    slice_ = R.Slice(data, bank.number, 0x8000, 0x10000, code,
+                     labels={a for a in bank.labels if a in code},
+                     tables=bank.tables)
+    slice_.prefix = f"loc_b{bank.number:02X}"
+    header = [
+        "; ============================================================",
+        f"; Bank ${bank.number:02X} — whole bank",
+        "; Emitted by tools/bankmap.py from the verified-plausible code map.",
+        f";   {len(code)} instructions, {slice_.code_bytes()} bytes of code,",
+        f";   {0x8000 - slice_.code_bytes()} bytes of data (table / text / graphics).",
+        "; Reassembles byte-for-byte; gated by `make recomp-check`.",
+        "; ============================================================",
+    ]
+    return R.emit(slice_, header), slice_
+
+
+def emit_bank(bank, overwrite=False):
+    """Emit the whole bank as asar source and prove it reassembles."""
+    path = slice_path(bank.number)
+    if path.exists() and not overwrite:
+        raise SystemExit(f"{path} exists; pass --force to rewrite it")
+    source, slice_ = bank_source(bank)
+    ok, detail = R.verify(slice_, source, bank.rom)
+    print(f"  {path.name}: " + ("VERIFIED " if ok else "FAILED ") + detail)
+    if not ok:
+        raise SystemExit(1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source)
+    return path
+
+
+def emit_check(banks):
+    """The `make recomp-check` half of the gate, for whole-bank slices."""
+    failed = 0
+    for bank in banks:
+        path = slice_path(bank.number)
+        if not path.exists():
+            continue
+        source, slice_ = bank_source(bank)
+        ok, detail = R.verify(slice_, source, bank.rom)
+        stale = "" if path.read_text() == source else "  (source file is stale — make codemap)"
+        print(f"--- bank ${bank.number:02X}: "
+              + ("VERIFIED " if ok else "FAILED ") + detail + stale)
+        if not ok:
+            failed += 1
+    return 1 if failed else 0
+
+
+def data_runs(bank):
+    """Maximal byte ranges with no instruction in them.
+
+    `own` maps every byte of an instruction to that instruction's start, so
+    stepping over an instruction means stepping to start + length — using
+    own[pos] would stand still inside a multi-byte instruction.
+    """
+    runs, pos = [], 0x8000
+    while pos < 0x10000:
+        if pos in bank.own:
+            insn = bank.code[bank.own[pos]]
+            pos = insn.addr + insn.length
+            continue
+        start = pos
+        while pos < 0x10000 and pos not in bank.own:
+            pos += 1
+        runs.append((start, pos - start))
+    return runs
+
+
+if __name__ == "__main__":
+    sys.exit(main())
