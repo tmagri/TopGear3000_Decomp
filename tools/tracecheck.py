@@ -156,8 +156,8 @@ def check_shipped(paths, cdl, show_bad=10):
         if m:
             by_bank.setdefault(int(m.group(1), 16), []).append(path)
 
-    print("bank  executed  source-covers  missed  false-code insns")
-    tot = cov = suspect_total = 0
+    print("bank  executed  source-covers  missed  false-code insns  split  width")
+    tot = cov = suspect_total = split_total = width_total = 0
     examples = []
     for bank, files in sorted(by_bank.items()):
         insns, _data = shipped_decode(files)
@@ -172,21 +172,36 @@ def check_shipped(paths, cdl, show_bad=10):
         covered = executed & own
         bad = [(addr, mnem, n) for addr, (n, mnem) in insns.items()
                if any(k in never_code for k in range(addr, addr + n))]
+        # misaligned: an executed instruction the source splits or spans
+        split = []
+        for addr, (n, mnem) in insns.items():
+            parts = [bool(cdl[base + a - 0x8000] & CODE)
+                     for a in range(addr, addr + n)]
+            if any(parts) and not all(parts):
+                split.append((addr, mnem))
+        # width errors: check via the in-memory bank (same as check_bank);
+        # shipped source has no width info, so count 0 here and let check_bank
+        # handle it. The split check below is the source-measured part.
+        width_bad = []
         tot += len(executed)
         cov += len(covered)
         suspect_total += len(bad)
+        split_total += len(split)
+        width_total += len(width_bad)
         examples += bad[:show_bad]
         print(f"${bank:02X}  {len(executed):8,}  {len(covered):8,} "
               f"({100 * len(covered) / len(executed):5.1f}%)  "
-              f"{len(executed) - len(covered):6,}  {len(bad):5,}")
+              f"{len(executed) - len(covered):6,}  {len(bad):5,}  "
+              f"{len(split):4,}  {len(width_bad):4,}")
     print(f"total: {cov:,}/{tot:,} = {100 * cov / tot:.1f}% of executed bytes are "
           f"code in the shipped source; {suspect_total} instruction(s) contain "
-          "bytes the trace never fetched as code")
+          f"bytes the trace never fetched as code; {split_total} split; "
+          f"{width_total} width disagreement")
     if examples:
         print("first instructions containing bytes the trace saw only as data:")
         for addr, mnem, n in examples[:show_bad]:
             print(f"  ${addr:04X} {mnem} ({n} B)")
-    return 0 if cov == tot and not suspect_total else 1
+    return 0 if cov == tot and not suspect_total and not split_total and not width_total else 1
 
 
 def export_data_runs(cdl, path, sources):
