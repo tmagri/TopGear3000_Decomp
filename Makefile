@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -81,15 +81,22 @@ dsp4-vectors: $(BUILD_DIR)/dsp4_harness
 # Byte-exactness gate for recompiled source slices.
 # Every slice must still reassemble to the exact ROM bytes; the full-ROM
 # SHA-1 gate is `make verify`. Add a slice here when its source lands.
+# The gate, in two halves. Every slice the build includes must reassemble to
+# the ROM bytes it replaced, and every committed slice must equal what the map
+# would emit today - otherwise the scored map and the shipped source diverge.
 recomp-check: check_baserom
-	@set -e; for slice in "8373 8807" "89DB FFC0"; do \
-		set -- $$slice; start=$${1}; end=$${2}; \
-		echo "--- bank 00:$$start-$$end"; \
+	@set -eo pipefail; for slice in "8000 80A0 init.asm" "80A0 8373 subroutines.asm" "8373 8807 ppu_dma_render.asm" "8807 89DB interrupts.asm" "89DB FFC0 engine.asm"; do \
+		set -- $$slice; start=$${1}; end=$${2}; file=$${3}; \
+		echo "--- bank 00:$$start-$$end ($$file)"; \
 		$(PYTHON) $(TOOLS_DIR)/recomp.py --bank 00 --start $$start --end $$end \
-			--seed $$start:16/16 --auto-seeds --verify | tail -1; \
+			--seed $$start:16/16 --trace-seeds --auto-seeds --traced-runs \
+			--verify --check $(SRC_DIR)/bank00/$$file | tail -2; \
 	done
 	@echo "--- whole-bank slices (tools/bankmap.py)"
 	@$(PYTHON) $(TOOLS_DIR)/bankmap.py --no-write --quiet --emit-check
+	@echo "--- the shipped source against the execution trace"
+	@test -n "$$(ls build/trace/*.cdl 2>/dev/null)" || { echo "no trace recorded; run make trace"; exit 1; }
+	@$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --shipped
 
 # -------------------------------------------------------
 # Rebuild the whole-ROM code map and re-emit every bank slice.
@@ -110,6 +117,20 @@ trace: check_baserom
 
 trace-check: check_baserom
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl
+	@echo "--- the source that ships"
+	@$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --shipped
+
+# Out-of-sample: rebuild the map without each bank's trace input and score that
+# bank. This is the figure to quote; the in-sample 100% is guaranteed by
+# construction.
+trace-honest: check_baserom
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --leave-one-out
+
+# Score the map against bank $00's independently-written reference decode.
+# Disagreement is a lead, not a verdict: one of the two decodes is wrong there,
+# and an executed byte (--cdl) says which.
+eval: check_baserom
+	$(PYTHON) $(TOOLS_DIR)/evalmap.py --cdl build/trace/*.cdl
 
 # -------------------------------------------------------
 # Recompile one region: make recomp BANK=00 START=9000 END=9400 SEED=9000:16/16

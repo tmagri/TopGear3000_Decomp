@@ -57,14 +57,21 @@ INDIRECT_MODES = {"ind", "indx", "indl"}
 def bounded_table(data, table):
     """Entries of a JMP/JSR (abs,X) table, cut where the table must end.
 
-    R.table_entries() reads words until one leaves $8000-$FFFF, which runs
-    straight on into the code that follows the table (bank $00 $9EEA read 17
-    entries; the last six are the first handler's own bytes). Two cuts that
-    follow from the layout, not from a guess:
-      * a table cannot extend into code it points at, so it ends at the
-        lowest entry that lies above the table start;
-      * an entry pointing inside the table read so far is a byte pair of
+    R.table_entries() reads words until one leaves $8000-$FFFF, which walks
+    straight on into the code after the table. Bank $00's table at $9EEA reads
+    17 words; the 17th, $93B9, is the handler's own bytes at $9F0C (`B9 93` is
+    `CPL #$0393`). Two cuts that follow from the layout, not from a guess:
+
+      * a table cannot extend into code it points at, so it ends at the lowest
+        entry above the table start: for $9EEA that is $9F0A, giving
+        ($9F0A - $9EEA) / 2 = 16 entries and dropping $93B9;
+      * an entry pointing back into the table read so far is a byte pair of
         the next handler, not a pointer.
+
+    The bound is a bound, not a proof: the five repeated $9F3C entries inside
+    the 16 survive it and are accepted only because $9F3C is real code.
+    `table_bytes_as_code()` checks that no table byte ends up inside an
+    instruction, and reports 0 for the shipped map.
     """
     entries = R.table_entries(data, table)
     above = [e for e in entries if e > table]
@@ -338,6 +345,46 @@ class Bank:
 
 TRACE_SEEDS = ROOT / "data" / "trace_seeds.txt"
 TRACE_WIDTHS = ROOT / "data" / "trace_widths.txt"
+TRACE_DATA = ROOT / "data" / "trace_data.txt"
+
+
+def load_trace_data(path=None):
+    """Bytes a Mesen 2 log flagged as data and never as code, by bank.
+
+    Written by tools/tracecheck.py --export-data. A byte with the Data bit set
+    and the Code bit clear was never fetched as part of an executed instruction
+    in the recording, so an instruction spanning it is false. This is the weak
+    half of the trace evidence - absence of execution, not proof of data - so
+    it is only ever used to *reject* a decode, never to make one.
+    """
+    path = Path(path) if path else TRACE_DATA
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        line = line.split(";")[0].strip()
+        if not line:
+            continue
+        bank, span = line.split(":")
+        lo, _, hi = span.partition("-")
+        lo = int(lo, 16)
+        hi = int(hi, 16) if hi else lo
+        out.setdefault(int(bank, 16), set()).update(range(lo, hi + 1))
+    return out
+
+
+def purge_data_flagged(banks, data):
+    """Drop instructions that span a byte the emulator never fetched as code."""
+    dropped = 0
+    for bank in banks:
+        never = data.get(bank.number, set())
+        if not never:
+            continue
+        for addr, insn in list(bank.code.items()):
+            if any(b in never for b in range(addr, addr + insn.length)):
+                bank._drop(addr)
+                dropped += 1
+    return dropped
 
 
 def load_trace_seeds(path=None):
@@ -507,6 +554,11 @@ def build(rom, verbose=True, trace=False, seeds=None, use_widths=True):
             fixed += bank.assume(traced_partition(bank.known, bank.data))
         if verbose and fixed:
             print(f"traced: {fixed} instruction(s) inserted or corrected")
+
+    purged = purge_data_flagged(banks, load_trace_data())
+    if verbose and purged:
+        print(f"data-flagged: {purged} instruction(s) the trace never fetched "
+              "as code, emitted as data")
     return banks
 
 
@@ -529,6 +581,25 @@ def write_maps(banks):
         (MAP_DIR / f"bank{bank.number:02X}.json").write_text(json.dumps(payload))
 
 
+def table_bytes_as_code(banks):
+    """Dispatch-table bytes that the map currently decodes as instructions.
+
+    Must be 0. A `JMP (abs,X)` operand is where a pointer lives, not code; if
+    the map decodes it, the descent walked through a table. (Measured 334 bytes
+    in the map before commit ca7df1f, which is why `call_targets()` skips
+    indirect operands and `bounded_table()` cuts a table at its lowest entry
+    above itself.)
+    """
+    total = 0
+    for bank in banks:
+        covered = set()
+        for start, insn in bank.code.items():
+            covered.update(range(start, start + insn.length))
+        for table, entries in bank.tables.items():
+            total += len(set(range(table, table + 2 * len(entries))) & covered)
+    return total
+
+
 def report(banks, width=48):
     total_code = 0
     for bank in banks:
@@ -540,6 +611,8 @@ def report(banks, width=48):
     size = len(BANKS) * 0x8000
     print(f"total: {total_code} / {size} = {total_code * 100 // size}% of the ROM "
           f"is decoded code")
+    bad = table_bytes_as_code(banks)
+    print(f"dispatch-table bytes decoded as code: {bad} (must be 0)")
 
 
 def main(argv=None):
@@ -636,10 +709,11 @@ def emit_check(banks):
             continue
         source, slice_ = bank_source(bank)
         ok, detail = R.verify(slice_, source, bank.rom)
-        stale = "" if path.read_text() == source else "  (source file is stale — make codemap)"
+        stale = path.read_text() != source
         print(f"--- bank ${bank.number:02X}: "
-              + ("VERIFIED " if ok else "FAILED ") + detail + stale)
-        if not ok:
+              + ("VERIFIED " if ok else "FAILED ") + detail
+              + ("  (committed source != map: run make codemap)" if stale else ""))
+        if not ok or stale:
             failed += 1
     return 1 if failed else 0
 

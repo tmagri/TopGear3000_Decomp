@@ -141,10 +141,10 @@ make verify
 
 | Bank | Code bytes | Data bytes | Verified |
 |---|---|---|---|
-| `$00` | 19,615 (60%) | 13,153 | ✅ byte-exact |
+| `$00` | 19,607 (60%) | 13,161 | ✅ byte-exact |
 | `$01` | 11,179 (34%) | 21,589 | ✅ byte-exact |
 | `$02` | 30,190 (92%) | 2,578 | ✅ byte-exact |
-| `$03` | 15,677 (48%) | 17,091 | ✅ byte-exact |
+| `$03` | 15,613 (48%) | 17,155 | ✅ byte-exact |
 | `$04` | 629 (2%) | 32,139 | ✅ byte-exact |
 | `$05` | 18,218 (56%) | 14,550 | ✅ byte-exact |
 | `$06` | 1,703 (5%) | 31,065 | ✅ byte-exact |
@@ -152,8 +152,8 @@ make verify
 | `$07`-$1F (rest) | 0 | 32,768 each | ✅ byte-exact |
 
 Every bank now assembles from `src/asm/`, and `make` matches the original
-SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 108,758 of the ROM's
-1,048,576 bytes (45,732 instructions) are decoded as code; the rest is tables,
+SHA-1 `058aadf1ee719cb9e0c7333e665797f990a6381d`. 108,686 of the ROM's
+1,048,576 bytes (45,698 instructions) are decoded as code; the rest is tables,
 text, graphics and the DSP-4 program, and is emitted as `db` runs so the bytes
 stay exact.
 
@@ -168,7 +168,9 @@ Three tools made this:
   `data/trace_widths.txt` are inserted. It writes `build/codemap/bankNN.json`
   and emits `src/asm/bankNN/bankNN_code.asm`.
 * `tools/tracecheck.py` — compares the map with what a real emulator run
-  executed (below).
+  executed (below), and scores it out-of-sample (`--leave-one-out`).
+* `tools/evalmap.py` — compares the map with bank `$00`'s independently
+  written region decode, and uses the trace to say which side is wrong.
 
 ### Ground truth: execution traces
 
@@ -183,23 +185,75 @@ that was not executed is merely untested.
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
 | call graph only (`--baseline`) | 77.8% of 73,657 | 1 | 1 |
-| trace seeds only | 97.2% of 70,718 | 1 | 1 |
-| trace seeds + traced widths | **100%** of 73,657 | 0 | 0 |
-| the same map, one bank's trace input withheld | 79.2% of 73,524 | 0 | 0 |
+| executed entry points only (`--no-widths`) | 97.3% of 73,657 | 0 | 0 |
+| entry points + traced widths | 100% of 73,657 | 0 | 0 |
+| leave one bank's trace input out (`make trace-honest`) | **79.2%** of 73,657 | 0 | 0 |
 
-The last row is the honest one. 100% is in-sample: the map is scored on the
-same log it was built from, and inserting executed bytes can only raise that
-number. Withholding one bank's seeds *and* widths and scoring that bank gives
-79.2% — that is what the method can do on gameplay nobody recorded, and it is
-the figure to compare against `--baseline` when deciding whether a new
-recording is worth making.
+**Quote the 79.2%, not the 100%.** Both 100% figures are in-sample and
+circular in the same way: executed bytes are inserted into the map before any
+checker counts misses, so the map built from a trace covers that trace by
+construction. `make trace-honest` rebuilds the whole map eight times, each
+time withholding one bank's seeds *and* widths, and scores that bank — 91.3%
+for `$00`, 65.1% `$01`, 92.2% `$02`, 74.2% `$03`, 68.1% `$05`, 29.3% `$06`,
+94.7% `$0A`, 100% `$04` (133 executed bytes). That is what this method can do
+on gameplay nobody recorded, and it is the number to compare with `--baseline`
+(77.8%) when deciding whether another recording is worth making. The shipped-
+source check below is in-sample too; its value is that it scores the bytes in
+the build, not a parallel in-memory map, and that the false-code half of it is
+not circular — a byte flagged data-only is a constraint the map must satisfy,
+not a fact it was seeded with.
+
+Bank `$06` is the weak spot and it is honest about why: 1,348 executed bytes,
+most of them reached only from inside the bank, so with the bank's own seeds
+removed the call graph has almost nothing to start from.
+
+The second measure is `make eval`, which scores the map against bank `$00`'s
+slice-by-slice recompilation — a different descent written by a different
+tool. It is **cross-tool agreement, not ground truth**, and it disagrees in
+both directions:
+
+| bank `$00` | map claims | agrees | fp | fn |
+|---|---|---|---|---|
+| against the reference decode | 19,607 B | 17,634 B (90% of claims are instruction starts) | 1,973 B | 4,860 B |
+
+The trace settles which side is wrong for 1,101 of those 1,973 fp bytes: the
+CPU executed them, so the map is right and the reference decode is wrong. That
+is not a small thing — it is the retired "oracle" failing again, in bytes
+`engine.asm` lists as code with plausible-looking instructions. The remaining
+872 fp bytes were never executed, so they stay filed as the map's own risk.
+
+On the 4,860 bytes the map calls data and the reference calls code: no
+recording executed any of them either, so neither side has evidence. `$9052-$9EE9`
+is 2,678 of them — a run of routines with clean descents, which is a good
+argument for making a recording that reaches that part of the game rather than
+for loosening the plausibility test.
+
+The third measure is the one that is actually gated. `make recomp-check`
+finishes by scoring **the source the build contains** — every committed slice,
+parsed from its `; $ADDR: byte ...` comments — against the trace:
+
+```
+total: 73,657/73,657 = 100.0% of executed bytes are code in the shipped source;
+       0 instruction(s) contain bytes the trace never fetched as code
+```
+
+Two independent things are checked there. An executed byte emitted as `db` is
+a decode the CPU proved wrong. And an instruction containing a byte Mesen
+flagged as data and never as code cannot have been executed as that
+instruction: it is either false code or a wrong boundary. The second test found
+`$00:$F224 SBC ($60)` sitting inside the dispatch table at `$F1E3`, and 34
+instructions like it across the ROM; they are now emitted as data. Absence of
+execution is weak evidence — a recording only covers one playthrough — so the
+data flag is used only to *reject* a decode, never to make one.
 
 `make trace-check` prints this per bank. Inputs from the logs:
 
 * `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
   executed, with their traced widths (2,368 of them).
 * `data/trace_widths.txt` — the M/X widths of **all 73,657 executed bytes**,
-  run-length encoded to under a kilobyte.
+  run-length encoded (986 lines).
+* `data/trace_data.txt` — the runs of bytes Mesen flagged as data and never as
+  code (954 runs). Used only to reject decodes, never to create them.
 
 Three mechanisms consume them, and each exists because the one before it left
 a proven error behind:
@@ -222,17 +276,51 @@ a proven error behind:
 The race recording matters most for bank `$02`: it took that bank from 88% to
 92% and added 2,230 executed bytes the menu recordings never reach.
 
-What the trace says about the earlier yardstick: the bank `$00` "oracle" (the
-`recomp.py --auto-seeds` slices, which seed from any `20 xx xx` byte
-pattern) claims 4,866 code bytes the map does not — **1** of them ever
-executed — and it misses 2,484 executed bytes. It is retired as a measure.
-
 Dispatch tables are never decoded as code. `call_targets()` skips the
 operand of `JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer
 lives), and `bounded_table()` ends a table at the lowest entry that points
-above it. Before this, every table was also decoded as instructions (336
-bytes ROM-wide, e.g. `$00:9EEA` read as `AND`), and a garbage entry `$93B9`
-pulled in 1,160 bytes of code; the trace confirms none of it ever runs.
+above it. Before this, table bytes were decoded as instructions too —
+**334 bytes ROM-wide**. That number is reproducible from the repo:
+
+```bash
+mkdir -p _oldcheck
+git show e9d55af:tools/bankmap.py     > _oldcheck/bankmap.py
+git show e9d55af:tools/recomp.py      > _oldcheck/recomp.py
+git show e9d55af:tools/disasm65816.py > _oldcheck/disasm65816.py
+python3 - <<'EOF'
+import pathlib, sys
+sys.path.insert(0, "_oldcheck")
+import recomp as R, bankmap as B
+R.ROM_PATH = pathlib.Path("baserom/baserom.sfc")
+banks = B.build(R.read_rom(), verbose=False)
+covered = lambda b: {a for s, i in b.code.items() for a in range(s, s + i.length)}
+print(sum(len(set(range(t, t + 2 * len(es))) & covered(b))
+          for b in banks for t, es in b.tables.items()))   # 334
+EOF
+rm -rf _oldcheck
+```
+
+`tools/bankmap.py:table_bytes_as_code()` is the same function on the current
+map and reports **0** (`make codemap` prints it). One case measured directly:
+the `$00:9EEA` table read 17 words, the 17th of which, `$93B9`, is not an
+entry — it is the handler's own bytes at $9F0C (`B9 93` = `CPL #$0393`).
+Seeding from it descended 262 instructions (582 bytes, spanning
+`$93B9-$9AC7`) of code that no recording ever executes.
+
+`make eval` scores the map against bank `$00`'s committed reference decode,
+and the numbers are reproducible from the repo:
+
+```
+bank $00: truth 22,494  map 19,607  tp 17,634  fp 1,973 (10%)  fn 4,860 (21%)
+          fp split: 1,101 executed (reference wrong), 872 never executed
+          fn: none of them executed in any recording
+```
+
+`tools/evalmap.py:oracle_decode()` reproduces the retired yardstick — the
+`--auto-seeds` descent with no trace input — so its claims can be checked
+instead of quoted: it asserts 21,081 code bytes in bank `$00`, of which the
+CPU executed 2,784, and it misses 2,519 bytes the CPU *did* execute. That is
+why it stopped being the measure.
 
 Two asar traps that a trace-driven map walks into, both now handled in
 `tools/recomp.py`:

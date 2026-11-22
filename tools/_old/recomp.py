@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""
+Top Gear 3000 Recomp — region recompiler (asar source emitter)
+
+Turns one address range of one bank into asar assembly, then proves it
+reassembles byte-for-byte against the ROM.
+
+  * recursive descent from explicit entry points (--seed / --auto-seeds),
+  * M/X width tracking through REP/SEP, so immediates get the right size,
+  * a label on every flow target that is a real instruction start,
+  * `db` runs for everything the descent never reached (tables, strings,
+    graphics), split so labels land on their own line,
+  * `; $ADDR: BYTES` on every line, so the source can be diffed against the
+    ROM by eye,
+  * `--verify` assembles the emitted source in a temp dir and byte-compares
+    it with the ROM; nothing is written to the tree unless it matches.
+
+Read the output; the emitter is byte-exact but not an interpreter. A guessed
+width can reassemble perfectly while the operand reads oddly — fix the
+annotation, keep the bytes.
+
+Why this exists: tools/disasm65816.py is a linear dumper (no recursion, no
+labels, no file output, and it sizes immediates from booleans so 8-bit
+immediates come out two bytes long). docs/SETUP.md describes what this tool
+does; the banks are recompiled one verified slice at a time.
+
+Usage
+  python3 tools/recomp.py --bank 00 --start 8373 --end 8807 \
+      --seed 8373:16/16 --auto-seeds --out src/asm/bank00/ppu_dma_render.asm \
+      --verify
+
+Seeds: ADDR[:m/x] with m and x in {8,16} (default 16/16). Order matters: the
+first path to reach an address fixes its width. `--scan` lists call sites
+elsewhere in the ROM, which is where seed candidates come from.
+"""
+
+import argparse
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from disasm65816 import OPCODES  # noqa: E402 — single source of truth for opcodes
+
+ROOT = Path(__file__).parent.parent
+ROM_PATH = ROOT / "baserom" / "baserom.sfc"
+
+BRANCHES = {"BPL", "BMI", "BVC", "BVS", "BCC", "BCS", "BNE", "BEQ", "BRA", "BRL"}
+CALLS = {"JSR", "JSL"}
+UNCONDITIONAL = {"JMP", "JML"}
+TERMINATORS = {"RTS", "RTL", "RTI", "STP", "WAI"}
+FLOW = BRANCHES | CALLS | UNCONDITIONAL
+# Opcodes that almost never occur in this game's real code. Hitting one means
+# the entry width or the entry address is wrong, so the path stops there.
+SUSPECT = {"BRK", "COP", "WDM", "STP", "???"}
+
+LENGTHS = {"i": 1, "A": 1, "imm8": 2, "dp": 2, "dp_x": 2, "dp_y": 2,
+           "dpix": 2, "dpiy": 2, "dpi": 2, "dpl": 2, "dpl_y": 2,
+           "sr": 2, "sriy": 2, "abs": 3, "abs_x": 3, "abs_y": 3,
+           "abl": 4, "abl_x": 4, "ind": 3, "indx": 3, "indl": 3,
+           "r": 2, "R": 3, "block": 3}
+
+
+# ---------------------------------------------------------------------------
+# ROM + decode
+# ---------------------------------------------------------------------------
+def read_rom():
+    data = ROM_PATH.read_bytes()
+    if len(data) % 1024 == 512:      # strip a 512-byte copier header
+        data = data[512:]
+    return data
+
+
+def bank_view(rom, bank):
+    """Bytes indexed by CPU address: $0000-$7FFF unused, $8000-$FFFF is ROM."""
+    base = (bank & 0x7F) * 0x8000
+    return b"\x00" * 0x8000 + rom[base:base + 0x8000]
+
+
+class Insn:
+    __slots__ = ("addr", "opcode", "mnem", "mode", "operand", "m", "x", "length")
+
+    def __init__(self, addr, opcode, mnem, mode, operand, m, x):
+        self.addr, self.opcode, self.mnem = addr, opcode, mnem
+        self.mode, self.operand, self.m, self.x = mode, operand, m, x
+        self.length = 1 + len(operand)
+
+    @property
+    def raw(self):
+        return bytes([self.opcode]) + self.operand
+
+    def target(self):
+        """Flow target: an address, a (bank, address) pair, or None."""
+        if self.mode == "r":
+            rel = self.operand[0] - 0x100 if self.operand[0] & 0x80 else self.operand[0]
+            return (self.addr + 2 + rel) & 0xFFFF
+        if self.mode == "R":
+            return (self.addr + 3 + int.from_bytes(self.operand, "little", signed=True)) & 0xFFFF
+        if self.mode in ("abs", "ind", "indx"):
+            return int.from_bytes(self.operand, "little")
+        if self.mode in ("abl", "abl_x", "indl"):
+            full = int.from_bytes(self.operand, "little")
+            return ((full >> 16) & 0xFF, full & 0xFFFF)
+        return None
+
+
+def insn_length(mode, m, x):
+    """m and x are bit widths (8 or 16); an 8-bit immediate is one byte short."""
+    if mode == "mA":
+        return 2 if m == 8 else 3
+    if mode == "mX":
+        return 2 if x == 8 else 3
+    return LENGTHS[mode]
+
+
+def decode(data, addr, m, x):
+    opcode = data[addr]
+    mnem, mode, _ = OPCODES.get(opcode, ("???", "i", 1))
+    length = insn_length(mode, m, x)
+    return Insn(addr, opcode, mnem, mode, data[addr + 1:addr + length], m, x)
+
+
+def widths_after(insn, m, x):
+    if insn.mnem in ("REP", "SEP") and insn.operand:
+        bits = insn.operand[0]
+        to16 = insn.mnem == "REP"
+        if bits & 0x20:
+            m = 16 if to16 else 8
+        if bits & 0x10:
+            x = 16 if to16 else 8
+    return m, x
+
+
+# ---------------------------------------------------------------------------
+# recursive descent over one region
+# ---------------------------------------------------------------------------
+class Region:
+    def __init__(self, data, bank, start, end):
+        self.data, self.bank = data, bank
+        self.start, self.end = start, end
+        self.code = {}        # instruction start -> Insn
+        self.labels = set()   # every flow target seen
+        self.ext = {}         # (bank, addr) -> [sites] outside this region
+        self.conflicts = []   # (addr, old, new, from)
+        self.overlaps = []    # (addr, owner, from)
+        self.suspects = []    # (addr, mnem, from)
+        self.indirect = []    # (addr, mnem, table) — jump tables, not code
+        self._own = {}        # byte -> instruction start
+        self._root = {}       # instruction start -> seed index
+        self.blocked = set()  # sources whose flow successors are not followed
+        self.leaks = []       # (addr, why) a path ended without a terminator
+        self.prefix = "loc"   # asar label prefix (labels are global across a build)
+        self._cur = -1
+        self._queue = []
+
+    # -- driving -----------------------------------------------------------
+    def run(self, seeds):
+        for index, (addr, m, x) in enumerate(seeds):
+            self._cur = index
+            self._push(addr, m, x, ("seed", None))
+            while self._queue:
+                a, mm, xx, src = self._queue.pop(0)
+                self._walk(a, mm, xx, src)
+        return self
+
+    def root_culprits(self, n_seeds):
+        """Seed indexes whose descent hit an overlap (candidates to drop)."""
+        out = set()
+        for addr, _owner, _src in self.overlaps:
+            owner = self._own.get(addr, addr)
+            index = self._root.get(owner)
+            if index is not None and index >= n_seeds:
+                out.add(index)
+        return out
+
+    # -- descent -----------------------------------------------------------
+    def _push(self, addr, m, x, src):
+        if not (self.start <= addr < self.end):
+            return
+        if addr in self.code or any(q[0] == addr for q in self._queue):
+            return
+        self._queue.append((addr, m, x, src))
+
+    def _walk(self, addr, m, x, src):
+        while self.start <= addr < self.end:
+            owner = self._own.get(addr)
+            if owner is not None and owner != addr:
+                self.overlaps.append((addr, owner, src))
+                return
+            existing = self.code.get(addr)
+            if existing is not None:
+                if (existing.m, existing.x) != (m, x):
+                    self.conflicts.append((addr, (existing.m, existing.x), (m, x), src))
+                return
+            if addr + 4 > self.end:
+                self.leaks.append((addr, "no room for an instruction"))
+                return
+            insn = decode(self.data, addr, m, x)
+            self.code[addr] = insn
+            self._root[addr] = self._cur
+            for byte in range(addr, min(addr + insn.length, self.end)):
+                self._own[byte] = addr
+            nxt = addr + insn.length
+            if nxt > self.end:
+                self.leaks.append((addr, "instruction runs past the end"))
+                return
+
+            mn, tgt = insn.mnem, insn.target()
+            if mn in SUSPECT:
+                self.suspects.append((addr, mn, src))
+                return
+            if mn in FLOW and insn.mode in ("ind", "indx", "indl"):
+                # JMP ($1234) / JMP ($1234,X) / JMP [$1234] read a pointer or a
+                # jump table: the operand is data, not a code target, and the
+                # successors cannot be known without reading the table.
+                self.indirect.append((addr, mn, tgt))
+                return
+            if mn in FLOW and addr in self.blocked:
+                # This instruction's successor is the one that produced a
+                # suspect opcode or an overlap, so stop following it: the
+                # instruction stays, the bad edge does not.
+                if mn in UNCONDITIONAL:
+                    return
+                m, x = widths_after(insn, m, x)
+                addr = nxt
+                continue
+            if mn in FLOW:
+                new_m, new_x = widths_after(insn, m, x)
+                if isinstance(tgt, tuple):
+                    tbank, taddr = tgt
+                    if (tbank & 0x7F) == (self.bank & 0x7F) and self.start <= taddr < self.end:
+                        self.labels.add(taddr)
+                        self._push(taddr, new_m, new_x, ("call", addr))
+                    else:
+                        self.ext.setdefault(tgt, []).append(addr)
+                else:
+                    if self.start <= tgt < self.end:
+                        self.labels.add(tgt)
+                        self._push(tgt, new_m, new_x,
+                                   ("branch" if mn in BRANCHES else "call", addr))
+                    else:
+                        self.ext.setdefault(("????", tgt), []).append(addr)
+                if mn in UNCONDITIONAL:
+                    return
+            if mn in TERMINATORS:
+                return
+            m, x = widths_after(insn, m, x)
+            addr = nxt
+        else:
+            self.leaks.append((addr, "flow runs past the end"))
+
+    # -- queries -----------------------------------------------------------
+    def code_bytes(self):
+        return sum(i.length for i in self.code.values())
+
+    def stray_labels(self):
+        return sorted(a for a in self.labels if a not in self.code)
+
+
+# ---------------------------------------------------------------------------
+# emission
+# ---------------------------------------------------------------------------
+def label(addr, prefix="loc"):
+    """Label for one instruction start.
+
+    `prefix` matters: asar labels are global, so a bank-$00 `loc_8A1F` and a
+    bank-$01 `loc_8A1F` are the same symbol. Files from different banks must
+    use different prefixes or the assembler resolves a branch to the wrong
+    bank. `emit` takes the prefix from the slice.
+    """
+    return f"{prefix}_{addr:04X}"
+
+
+def fmt_operand(insn, labels, bank, prefix="loc"):
+    b, mode = insn.operand, insn.mode
+    if mode in ("i", "A"):
+        return ""
+    if mode in ("mA", "mX", "imm8"):
+        return f"#${b[0]:02X}" if len(b) == 1 else f"#${int.from_bytes(b, 'little'):04X}"
+    if mode in ("r", "R"):
+        tgt = insn.target()
+        # a target in the middle of an instruction cannot carry a label; the
+        # numeric form assembles to the same displacement
+        return label(tgt, prefix) if tgt in labels else f"${tgt:04X}"
+    if mode == "dp":
+        return f"(${b[0]:02X})" if insn.mnem == "PEI" else f"${b[0]:02X}"
+    if mode == "dp_x":
+        return f"${b[0]:02X},X"
+    if mode == "dp_y":
+        return f"${b[0]:02X},Y"
+    if mode == "dpix":
+        return f"(${b[0]:02X},X)"
+    if mode == "dpiy":
+        return f"(${b[0]:02X}),Y"
+    if mode == "dpi":
+        return f"(${b[0]:02X})"
+    if mode == "dpl":
+        return f"[${b[0]:02X}]"
+    if mode == "dpl_y":
+        return f"[${b[0]:02X}],Y"
+    if mode == "sr":
+        return f"${b[0]:02X},S"
+    if mode == "sriy":
+        return f"(${b[0]:02X},S),Y"
+    if mode == "abs":
+        # 16-bit direct address: a position label is byte-identical
+        val = int.from_bytes(b, "little")
+        if insn.mnem in (UNCONDITIONAL | CALLS) and val in labels:
+            return label(val, prefix)
+        return f"${val:04X}"
+    if mode == "abs_x":
+        return f"${int.from_bytes(b, 'little'):04X},X"
+    if mode == "abs_y":
+        return f"${int.from_bytes(b, 'little'):04X},Y"
+    if mode in ("abl", "abl_x"):
+        # Long addresses are emitted numerically: the ROM distinguishes
+        # $00xxxx from the FastROM $80xxxx mirror, and a label would lose the
+        # bank byte, so `JSL $80FC20` becomes `JSL $00FC20` and the slice
+        # stops matching. The comment on the line names the local label.
+        val = int.from_bytes(b, "little")
+        return f"${val:06X}" + (",X" if mode == "abl_x" else "")
+    if mode == "ind":
+        return f"(${int.from_bytes(b, 'little'):04X})"
+    if mode == "indx":
+        val = int.from_bytes(b, "little")
+        return f"({label(val, prefix)},X)" if insn.mnem in UNCONDITIONAL and val in labels \
+            else f"(${val:04X},X)"
+    if mode == "indl":
+        return f"[${int.from_bytes(b, 'little'):04X}]"
+    if mode == "block":
+        return f"${b[0]:02X},${b[1]:02X}"
+    return " ".join(f"${v:02X}" for v in b)
+
+
+class Slice:
+    """Everything emit()/verify() need, whether it came from descent or from
+    the linear defrag."""
+
+    def __init__(self, data, bank, start, end, code, labels=None, tables=None):
+        self.data, self.bank = data, bank
+        self.start, self.end = start, end
+        self.code = code
+        self.labels = labels or set()
+        self.tables = tables or {}       # table address -> [entry addresses]
+        # asar labels are global, so slices from different banks must not share
+        # a namespace. `recomp.py` keeps "loc" for the one-bank slices it has
+        # always written; bankmap.py passes "loc_bNN".
+        self.prefix = "loc"
+
+    def code_bytes(self):
+        return sum(i.length for i in self.code.values())
+
+
+def emit(region, header):
+    labellable = set(region.code) & region.labels | {region.start}
+    out = list(header)
+    out.append(f"org ${region.bank:02X}{region.start:04X}")
+    out.append("")
+    addr = region.start
+    while addr < region.end:
+        insn = region.code.get(addr)
+        if insn is not None:
+            if addr in labellable:
+                out.append(f"{label(addr, region.prefix)}:")
+            text = ("    " + f"{insn.mnem:<4} "
+                    + fmt_operand(insn, labellable, region.bank, region.prefix)).rstrip()
+            raw = " ".join(f"{v:02X}" for v in insn.raw)
+            note = ""
+            tgt = insn.target()
+            if isinstance(tgt, tuple) and (tgt[0] & 0x7F) == (region.bank & 0x7F) \
+                    and tgt[1] in labellable:
+                note = f"  -> {label(tgt[1], region.prefix)}"
+            out.append(f"{text:<30}; ${addr:04X}: {raw}{note}")
+            addr += insn.length
+            continue
+
+        run_end = addr
+        while run_end < region.end and run_end not in region.code:
+            run_end += 1
+        pos = addr
+        while pos < run_end:
+            stop = run_end
+            for probe in range(pos + 1, run_end):
+                if probe in labellable:
+                    stop = probe
+                    break
+            if pos in labellable:
+                out.append(f"{label(pos, region.prefix)}:")
+            chunk = min(16, stop - pos)
+            values = region.data[pos:pos + chunk]
+            out.append(f"    db {','.join('$%02X' % v for v in values):<48}; ${pos:04X}")
+            pos += chunk
+        addr = run_end
+
+    out.append("")
+    # The end label is per-bank as well: asar labels are global, and two
+    # included slices both defining __rc_end would make the second assert
+    # compare against the first bank's address.
+    end_label = f"__rc_end_{region.bank:02X}"
+    out.append(f"{end_label}:")
+    out.append(f"assert pc() == {end_label}")
+    # The end address is written out in full, not as `base + size`: asar takes
+    # `$018000 + 32768` as $018000 plus a *bank* increment and silently asserts
+    # the wrong thing.
+    # $018000 + 32768 is $020000 in bank terms; for a whole bank the end
+    # address is the next bank's base, which asar writes as six digits.
+    out.append(f"assert {end_label} == ${(region.bank << 16) + region.end:06X}")
+    return "\n".join(out) + "\n"
+
+
+
+
+# ---------------------------------------------------------------------------
+# linear defrag: decode every byte range that parses cleanly
+# ---------------------------------------------------------------------------
+def sweep_block(data, off, end, taken, tables=None, max_insns=4000):
+    """Linear decode from `off`.
+
+    Accepts the block only if every instruction is plausible and the block ends
+    at a terminator (RTS/RTL/RTI/STP/WAI), at an unconditional jump, or at code
+    that is already `taken`. One suspect opcode anywhere rejects the block.
+
+    This is the tool for a bank with no dependable entry points: code and
+    tables are interleaved, so descent has nothing to hold on to, but almost no
+    real code contains BRK/COP/WDM. Every accepted byte is decoded exactly
+    once, so the result is a partition — which is what `emit` needs.
+    """
+    code = {}
+    addr = off
+    insns = 0
+    tail_jumps = 0
+    while off <= addr < end:
+        if addr in taken or addr in code:
+            break
+        if addr + 4 > end:
+            return None
+        insn = decode(data, addr, 16, 16)
+        if insn.mnem in SUSPECT or addr + insn.length > end:
+            return None
+        code[addr] = insn
+        insns += 1
+        nxt = addr + insn.length
+        if insn.mnem in TERMINATORS:
+            return code if insns >= 3 else None
+        if insn.mnem in UNCONDITIONAL:
+            tgt = insn.target()
+            if insn.mode in ("ind", "indx", "indl"):
+                # JMP (abs) / JMP (abs,X) / JML [abs]: the successors are in a
+                # pointer or a dispatch table, so the block ends here.
+                if isinstance(tgt, int) and 0x8000 <= tgt < end and tables is not None:
+                    entries = table_entries(data, tgt)
+                    if entries:
+                        tables[tgt] = entries
+                return code if insns >= 3 else None
+            if isinstance(tgt, tuple) or not (off <= tgt < end) or tgt <= addr:
+                return code if insns >= 3 else None
+            tail_jumps += 1
+            if tail_jumps > 8:
+                return None
+        addr = nxt
+    return code if insns >= 3 else None
+
+
+def linear_map(data, bank, start, end):
+    """Sweep [start, end): returns (code, blocks, rejected, tables) — `code` is
+    a partition, every other byte stays data."""
+    taken = {}                                  # byte -> instruction start
+    blocks = []
+    tables = {}
+    rejected = 0
+    for off in range(start, end):
+        if off in taken:
+            continue
+        got = sweep_block(data, off, end, taken, tables)
+        if not got:
+            rejected += 1
+            continue
+        for addr, insn in got.items():
+            for byte in range(addr, addr + insn.length):
+                taken[byte] = addr
+        blocks.append((off, len(got), sum(i.length for i in got.values())))
+    code = {addr: decode(data, addr, 16, 16) for addr in sorted(set(taken.values()))}
+    return code, blocks, rejected, tables
+
+
+def table_entries(data, addr, limit=256):
+    """Consecutive in-bank words at `addr`: a JMP (abs,X) dispatch table."""
+    out = []
+    while len(out) < limit and addr + 2 <= 0x10000:
+        word = data[addr] | (data[addr + 1] << 8)
+        if not (0x8000 <= word < 0x10000):
+            break
+        out.append(word)
+        addr += 2
+    return out
+
+
+# ---------------------------------------------------------------------------
+# verification
+# ---------------------------------------------------------------------------
+def verify(region, source, rom):
+    with tempfile.TemporaryDirectory() as tmp:
+        asm_path = Path(tmp) / "region.asm"
+        sfc_path = Path(tmp) / "region.sfc"
+        asm_path.write_text(source)
+        proc = subprocess.run(
+            ["asar", "--no-title-check", "--fix-checksum=off", str(asm_path), str(sfc_path)],
+            capture_output=True, text=True)
+        if proc.returncode != 0:
+            return False, (proc.stdout + proc.stderr).strip()
+        built = sfc_path.read_bytes()
+        base = (region.bank & 0x7F) * 0x8000 + (region.start - 0x8000)
+        want = rom[base:base + (region.end - region.start)]
+        got = built[-len(want):] if len(built) >= len(want) else \
+            b"\x00" * (len(want) - len(built)) + built
+        if got == want:
+            return True, f"{len(want)} bytes identical"
+        for i, (g, e) in enumerate(zip(got, want)):
+            if g != e:
+                return False, (f"first mismatch at ${region.bank:02X}:"
+                               f"{region.start + i:04X}: assembled ${g:02X} "
+                               f"!= rom ${e:02X}")
+        return False, "length mismatch"
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def parse_seed(text):
+    addr, _, widths = text.partition(":")
+    m = x = 16
+    if widths:
+        parts = widths.split("/")
+        m = int(parts[0])
+        x = int(parts[1]) if len(parts) > 1 else m
+    return int(addr, 16), m, x
+
+
+def scan(rom, bank, start, end):
+    """Call sites elsewhere in the ROM that target this region (seed hints)."""
+    hints = {}
+    for off in range(len(rom) - 3):
+        op = rom[off]
+        src = f"${(off // 0x8000) & 0x7F:02X}:{0x8000 + off % 0x8000:04X}"
+        if op in (0x20, 0x4C):
+            tgt = rom[off + 1] | (rom[off + 2] << 8)
+            if start <= tgt < end and ((off // 0x8000) & 0x7F) == (bank & 0x7F):
+                hints.setdefault(tgt, []).append(src)
+        elif op in (0x22, 0x5C):
+            full = int.from_bytes(rom[off + 1:off + 4], "little")
+            if ((full >> 16) & 0x7F) == (bank & 0x7F) and start <= (full & 0xFFFF) < end:
+                hints.setdefault(full & 0xFFFF, []).append(src)
+    return hints
+
+
+def build_region(data, bank, start, end, seeds):
+    """Descent with explicit seeds; overlapping auto-seeds are dropped."""
+    region = Region(data, bank, start, end).run(seeds)
+    dropped = []
+    for _ in range(8):
+        culprits = region.root_culprits(len(seeds))
+        if not culprits:
+            break
+        for index in sorted(culprits, reverse=True):
+            dropped.append(seeds[index][0])
+            del seeds[index]
+        region = Region(data, bank, start, end).run(seeds)
+    return region, dropped
+
+
+def report(region, bank, start, end, seeds, dropped, text):
+    print(f"region ${bank:02X}:{start:04X}-${bank:02X}:{end - 1:04X}  "
+          f"{end - start} bytes over {len(seeds)} seed(s)")
+    print(f"  code   {region.code_bytes()} bytes in {len(region.code)} instructions")
+    print(f"  data   {end - start - region.code_bytes()} bytes (not reached)")
+    print(f"  labels {len(region.labels)}")
+    if dropped:
+        print(f"  dropped {len(dropped)} auto-seed(s) that overlapped decoded code: "
+              + ", ".join(f"${a:04X}" for a in sorted(set(dropped))[:8]))
+    stray = region.stray_labels()
+    if stray:
+        print(f"  {len(stray)} flow target(s) land inside an instruction, e.g. "
+              + ", ".join(f"${a:04X}" for a in stray[:6])
+              + " — kept numeric so the bytes stay exact")
+    if region.suspects:
+        shown = ", ".join(f"${a:04X} {m}" for a, m, _ in region.suspects[:6])
+        print(f"  {len(region.suspects)} suspect opcode(s): {shown}")
+    for addr, old, new, src in region.conflicts[:6]:
+        print(f"  width conflict ${addr:04X}: M{old[0]}/X{old[1]} vs "
+              f"M{new[0]}/X{new[1]} from {src[0]} ${src[1]:04X}"
+              if src[1] else
+              f"  width conflict ${addr:04X}: M{old[0]}/X{old[1]} vs M{new[0]}/X{new[1]}")
+    if region.indirect:
+        def _fmt(t):
+            if isinstance(t, tuple):
+                return f"${t[0]:02X}:{t[1]:04X}" if isinstance(t[0], int) else f"${t[1]:04X}"
+            return f"${t:04X}"
+        tables = sorted({t for _a, _m, t in region.indirect if isinstance(t, int)})
+        print(f"  {len(region.indirect)} indirect jump(s) end a path: "
+              + ", ".join(f"${a:04X} {m} {_fmt(t)}" for a, m, t in region.indirect[:6]))
+        if tables:
+            print(f"    jump table(s) at {', '.join(f'${t:04X}' for t in tables[:8])}"
+                  " stay data until enumerated")
+    if region.ext:
+        print(f"  {len(region.ext)} target(s) outside the region")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Recompile one ROM region to byte-exact asar source")
+    ap.add_argument("--bank", required=True, help="bank, hex (e.g. 00)")
+    ap.add_argument("--start", required=True, help="region start, CPU address hex")
+    ap.add_argument("--end", required=True, help="region end, exclusive, hex")
+    ap.add_argument("--seed", action="append", default=[],
+                    help="entry point ADDR[:m/x]; repeatable, order matters")
+    ap.add_argument("--auto-seeds", action="store_true",
+                    help="add every call site that targets the region, skipping "
+                         "any whose descent would overlap decoded code")
+    ap.add_argument("--scan", action="store_true", help="print call-site hints")
+    ap.add_argument("--out", help="write the emitted source here")
+    ap.add_argument("--print", dest="print_src", action="store_true",
+                    help="print the emitted source to stdout")
+    ap.add_argument("--verify", action="store_true", help="assemble and byte-compare")
+    args = ap.parse_args(argv)
+
+    bank, start, end = int(args.bank, 16), int(args.start, 16), int(args.end, 16)
+    if not (0x8000 <= start < end <= 0x10000):
+        ap.error("need $8000 <= start < end <= $10000")
+
+    rom = read_rom()
+    data = bank_view(rom, bank)
+    hints = scan(rom, bank, start, end)
+
+    if args.scan:
+        for tgt, sites in sorted(hints.items()):
+            print(f"hint ${tgt:04X} <- {', '.join(sorted(set(sites))[:6])}")
+        print()
+
+    seeds = [parse_seed(s) for s in args.seed]
+    if not seeds and not args.auto_seeds:
+        ap.error("no seeds; pass --seed or --auto-seeds (see --scan)")
+
+    explicit = len(seeds)
+    region = Region(data, bank, start, end).run(seeds)
+    if args.auto_seeds:
+        pending = [(t, 16, 16) for t in sorted(hints)]
+        progress = True
+        while progress:
+            progress = False
+            for candidate in list(pending):
+                tgt = candidate[0]
+                if tgt in region.code or tgt in region._own:
+                    pending.remove(candidate)
+                    continue
+                trial = Region(data, bank, start, end)
+                trial.code, trial._own = dict(region.code), dict(region._own)
+                trial._root = dict(region._root)
+                trial.labels = set(region.labels)
+                trial._cur = len(seeds)
+                trial._push(tgt, candidate[1], candidate[2], ("scan", None))
+                while trial._queue:
+                    a, mm, xx, src = trial._queue.pop(0)
+                    trial._walk(a, mm, xx, src)
+                if trial.overlaps or trial.suspects:
+                    pending.remove(candidate)
+                    continue
+                region.code, region._own, region._root = trial.code, trial._own, trial._root
+                region.labels |= trial.labels
+                region.conflicts += trial.conflicts
+                for key, sites in trial.ext.items():
+                    region.ext.setdefault(key, []).extend(sites)
+                seeds.append(candidate)
+                pending.remove(candidate)
+                progress = True
+
+    region, dropped = build_region(data, bank, start, end, seeds)
+
+    header = [
+        "; ============================================================",
+        f"; Bank ${bank:02X} — ${bank:02X}:{start:04X}-${bank:02X}:{end - 1:04X}",
+        "; Emitted by tools/recomp.py. Reassembles byte-for-byte; gated by",
+        "; `make verify` (SHA-1) and `--verify` (this slice).",
+        "; ============================================================",
+    ]
+    source = emit(region, header)
+    report(region, bank, start, end, seeds, dropped, source)
+
+    ok, detail = True, "not requested"
+    if args.verify:
+        ok, detail = verify(region, source, rom)
+        print(("  VERIFIED byte-exact: " if ok else "  VERIFY FAILED: ") + detail)
+
+    if args.out:
+        if args.verify and not ok:
+            print("  not written: the emitted source does not reassemble to the ROM")
+            return 1
+        Path(args.out).write_text(source)
+        print(f"  wrote {args.out}")
+    elif args.print_src or not args.verify:
+        sys.stdout.write(source)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

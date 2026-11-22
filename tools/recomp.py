@@ -154,12 +154,14 @@ class Region:
         # addr -> (m, x) widths an emulator log proved. A walk that reaches one
         # of these decodes it with the traced widths, whatever it carried in:
         # the descended REP/SEP chain is an inference, an executed width is not.
-        self.known = {}
+        self.known = None
         self._cur = -1
         self._queue = []
 
     # -- driving -----------------------------------------------------------
     def run(self, seeds):
+        if self.known is None:
+            self.known = known_widths(self.bank, None)
         for index, (addr, m, x) in enumerate(seeds):
             self._cur = index
             self._push(addr, m, x, ("seed", None))
@@ -197,7 +199,7 @@ class Region:
                 if (existing.m, existing.x) != (m, x):
                     self.conflicts.append((addr, (existing.m, existing.x), (m, x), src))
                 return
-            known = self.known.get(addr)
+            known = self.known.get(addr) if self.known else None
             if known is not None and known != (m, x):
                 # The CPU ran this address with these widths (Mesen 2 log).
                 m, x = known
@@ -373,13 +375,27 @@ def emit(region, header):
             target = insn.target()
             if isinstance(target, int) and target in region.code:
                 labellable.add(target)
+    # Every relative branch inside the region gets a label at its target, even
+    # a target the map no longer calls an instruction. A numeric relative
+    # target (`BMI $F3FD`) is not safe: asar computes the displacement against
+    # the current bank base, not the org, so the slice silently stops being
+    # byte-exact. Targets outside the region are emitted as raw bytes.
+    outside_branch = set()
+    for addr, insn in region.code.items():
+        if insn.mnem in BRANCHES:
+            target = insn.target()
+            if isinstance(target, int):
+                if region.start <= target < region.end:
+                    labellable.add(target)
+                else:
+                    outside_branch.add(addr)
     out = list(header)
     out.append(f"org ${region.bank:02X}{region.start:04X}")
     out.append("")
     addr = region.start
     while addr < region.end:
         insn = region.code.get(addr)
-        if insn is not None:
+        if insn is not None and addr not in outside_branch:
             if addr in labellable:
                 out.append(f"{label(addr, region.prefix)}:")
             text = ("    " + f"{insn.mnem:<4} "
@@ -395,7 +411,8 @@ def emit(region, header):
             continue
 
         run_end = addr
-        while run_end < region.end and run_end not in region.code:
+        while run_end < region.end and (run_end not in region.code
+                                        or run_end in outside_branch):
             run_end += 1
         pos = addr
         while pos < run_end:
@@ -413,10 +430,10 @@ def emit(region, header):
         addr = run_end
 
     out.append("")
-    # The end label is per-bank as well: asar labels are global, and two
-    # included slices both defining __rc_end would make the second assert
-    # compare against the first bank's address.
-    end_label = f"__rc_end_{region.bank:02X}"
+    # The end label carries bank *and* start: asar labels are global, so two
+    # slices included into one build would otherwise share __rc_end_00 and the
+    # second assert would compare against the first slice's address.
+    end_label = f"__rc_end_{region.bank:02X}_{region.start:04X}"
     out.append(f"{end_label}:")
     out.append(f"assert pc() == {end_label}")
     # The end address is written out in full, not as `base + size`: asar takes
@@ -546,6 +563,67 @@ def verify(region, source, rom):
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+KNOWN_CACHE = {}
+
+
+def known_widths(bank, rom=None):
+    """M/X widths a Mesen 2 log proves for this bank (data/trace_widths.txt).
+
+    Read through bankmap.load_trace_widths so the file format lives in one
+    place. Returns {addr: (m, x)} for this bank only.
+    """
+    if bank in KNOWN_CACHE:
+        return KNOWN_CACHE[bank]
+    out = {}
+    path = ROOT / "data" / "trace_widths.txt"
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split(";")[0].strip()
+            if not line:
+                continue
+            where, widths = line.split()
+            b, span = where.split(":")
+            if int(b, 16) != (bank & 0x7F):
+                continue
+            lo, _, hi = span.partition("-")
+            m, x = widths.split("/")
+            first = int(lo, 16)
+            for addr in range(first, int(hi, 16) + 1 if hi else first + 1):
+                out[addr] = (int(m), int(x))
+    KNOWN_CACHE[bank] = out
+    return out
+
+
+DATA_RUNS_CACHE = None
+
+
+def data_runs(bank):
+    """Bytes a Mesen 2 log flagged as data and never as code, for one bank.
+
+    `data/trace_data.txt` is written by tools/tracecheck.py --export-data.
+    A byte with the emulator's Data bit set and its Code bit clear was never
+    fetched as part of an executed instruction, so a decode that spans it is
+    wrong about that stretch of bytes.
+    """
+    global DATA_RUNS_CACHE
+    if DATA_RUNS_CACHE is None:
+        out = {}
+        path = ROOT / "data" / "trace_data.txt"
+        if path.exists():
+            for line in path.read_text().splitlines():
+                line = line.split(";")[0].strip()
+                if not line:
+                    continue
+                where = line.split()[0]
+                b, span = where.split(":")
+                lo, _, hi = span.partition("-")
+                lo = int(lo, 16)
+                hi = int(hi, 16) if hi else lo
+                out.setdefault(int(b, 16), set()).update(range(lo, hi + 1))
+        DATA_RUNS_CACHE = out
+    return out.get(bank & 0x7F, set())
+
+
 def parse_seed(text):
     addr, _, widths = text.partition(":")
     m = x = 16
@@ -625,6 +703,26 @@ def report(region, bank, start, end, seeds, dropped, text):
         print(f"  {len(region.ext)} target(s) outside the region")
 
 
+TRACE_ENTRIES_CACHE = None
+
+
+def trace_entries():
+    """(bank, addr) for every byte the emulator saw a jump land on."""
+    global TRACE_ENTRIES_CACHE
+    if TRACE_ENTRIES_CACHE is not None:
+        return TRACE_ENTRIES_CACHE
+    out = set()
+    path = ROOT / "data" / "trace_seeds.txt"
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split(";")[0].strip()
+            if line:
+                bank, addr = line.split()[0].split(":")
+                out.add((int(bank, 16), int(addr, 16)))
+    TRACE_ENTRIES_CACHE = out
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Recompile one ROM region to byte-exact asar source")
@@ -641,6 +739,17 @@ def main(argv=None):
     ap.add_argument("--print", dest="print_src", action="store_true",
                     help="print the emitted source to stdout")
     ap.add_argument("--verify", action="store_true", help="assemble and byte-compare")
+    ap.add_argument("--check", metavar="FILE",
+                    help="compare the emitted source with this committed file; "
+                         "fail if they differ (the gate `make recomp-check` uses)")
+    ap.add_argument("--trace-seeds", action="store_true",
+                    help="seed the descent with every entry point the emulator "
+                         "executed in this region (data/trace_seeds.txt)")
+    ap.add_argument("--traced-runs", action="store_true",
+                    help="decode every byte the emulator executed in this region "
+                         "but the descent never reached, using the widths it had "
+                         "(data/trace_widths.txt). Refuses a run that does not "
+                         "tile into whole instructions.")
     args = ap.parse_args(argv)
 
     bank, start, end = int(args.bank, 16), int(args.start, 16), int(args.end, 16)
@@ -657,6 +766,20 @@ def main(argv=None):
         print()
 
     seeds = [parse_seed(s) for s in args.seed]
+    if args.trace_seeds:
+        path = ROOT / "data" / "trace_seeds.txt"
+        for line in path.read_text().splitlines() if path.exists() else []:
+            line = line.split(";")[0].strip()
+            if not line:
+                continue
+            where, widths = line.split()
+            bank_n, addr = where.split(":")
+            if int(bank_n, 16) != (bank & 0x7F):
+                continue
+            addr = int(addr, 16)
+            if start <= addr < end:
+                m, x = widths.split("/")
+                seeds.append((addr, int(m), int(x)))
     if not seeds and not args.auto_seeds:
         ap.error("no seeds; pass --seed or --auto-seeds (see --scan)")
 
@@ -695,6 +818,93 @@ def main(argv=None):
 
     region, dropped = build_region(data, bank, start, end, seeds)
 
+    if args.traced_runs:
+        widths = known_widths(bank)
+        never_code = data_runs(bank)
+        removed = 0
+        for a, insn in list(region.code.items()):
+            if any(k in never_code for k in range(a, a + insn.length)):
+                del region.code[a]
+                for k in range(a, a + insn.length):
+                    region._own.pop(k, None)
+                region._root.pop(a, None)
+                removed += 1
+        if removed:
+            print(f"  data-flagged bytes: {removed} instruction(s) the trace "
+                  "never fetched as code, emitted as data")
+        runs = []
+        addr = start
+        while addr < end:
+            if addr in widths:
+                run_end = addr
+                while run_end < end and run_end in widths:
+                    run_end += 1
+                runs.append((addr, run_end))
+                addr = run_end
+            else:
+                addr += 1
+        added = replaced = 0
+        seen_entries = trace_entries()
+        entries = {a for a in widths
+                   if start <= a < end and (bank & 0x7F, a) in seen_entries}
+        branch_targets = {insn.target() for insn in region.code.values()
+                          if isinstance(insn.target(), int)}
+        for lo, hi in runs:
+            pos, tiles = lo, []
+            while pos < hi:
+                m, x = widths[pos]
+                insn = decode(data, pos, m, x)
+                if insn.mnem in SUSPECT or pos + insn.length > hi:
+                    tiles = None
+                    break
+                tiles.append(insn)
+                pos += insn.length
+            if tiles is None:
+                continue
+            for insn in tiles:
+                a = insn.addr
+                prev = region.code.get(a)
+                if prev is not None and prev.length == insn.length:
+                    continue
+                region.code[a] = insn
+                for k in range(a, a + insn.length):
+                    region._own[k] = a
+                region._root[a] = -2
+                region.labels.add(a)
+                if prev is not None:
+                    replaced += 1
+                else:
+                    added += 1
+        # A byte the emulator saw a branch land on starts an instruction. If
+        # the descent put an instruction boundary elsewhere, realign from that
+        # byte. Branch targets are never moved: deleting one would emit a
+        # numeric branch target, and asar resolves those in the current bank.
+        for a in sorted(entries):
+            covering = [b for b in region.code
+                        if b <= a < b + region.code[b].length]
+            if len(covering) == 1 and covering[0] == a:
+                continue
+            if any(c in branch_targets for c in covering):
+                continue
+            pos = a
+            while pos < end:
+                m, x = widths.get(pos, (16, 16))
+                insn = decode(data, pos, m, x)
+                if insn.mnem in SUSPECT or any(k in never_code
+                                              for k in range(pos, pos + insn.length)):
+                    break
+                region.code[pos] = insn
+                for k in range(pos, pos + insn.length):
+                    region._own[k] = pos
+                region._root[pos] = -2
+                region.labels.add(pos)
+                added += 1
+                pos += insn.length
+                if pos >= end or pos in region.code:
+                    break
+        print(f"  traced runs: {added} instruction(s) inserted, "
+              f"{replaced} boundary(s) corrected from executed bytes")
+
     header = [
         "; ============================================================",
         f"; Bank ${bank:02X} — ${bank:02X}:{start:04X}-${bank:02X}:{end - 1:04X}",
@@ -709,6 +919,14 @@ def main(argv=None):
     if args.verify:
         ok, detail = verify(region, source, rom)
         print(("  VERIFIED byte-exact: " if ok else "  VERIFY FAILED: ") + detail)
+    if args.check:
+        committed = Path(args.check).read_text() if Path(args.check).exists() else ""
+        if committed != source:
+            print(f"  DRIFT: committed {args.check} is not what the tool emits "
+                  "(run the emit command again)")
+            ok = False
+        else:
+            print(f"  committed {args.check} matches the tool's output")
 
     if args.out:
         if args.verify and not ok:
