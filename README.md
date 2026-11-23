@@ -301,10 +301,11 @@ Two Mesen 2 quirks the sampler works around, both worth knowing:
 First measured results: all 25 mapped rows are written in all four
 recordings (0 SILENT); two rows were **wrong and are now corrected** —
 `$7E:0020/22` are the joypad strobe's raw shift accumulators, not player
-latches (`JOY3_HELD`/`JOY4_HELD` were misidentifications), and `$7E:003E` is a
-per-frame phase step within the current scene handler, not a top-level scene
-index (it stays 0 across the twoplayer recording's scene changes while the
-`$F1E3` dispatch keeps cycling it every frame during a race). See
+latches (`JOY3_HELD`/`JOY4_HELD` were misidentifications), and `$7E:003E` is
+not a top-level scene index: it is a scene/phase step the `$F1E3` dispatch
+indexes (it stays 0 across the twoplayer recording's scene changes, and the
+race recording writes it only 680 times in 16,000 frames — it changes at
+scene/phase boundaries, not every frame). See
 `docs/memory_map/wram_map.md` for the per-row evidence.
 
 Three mechanisms consume them, and each exists because the one before it left
