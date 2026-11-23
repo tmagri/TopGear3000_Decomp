@@ -227,19 +227,28 @@ both directions:
 
 | bank `$00` | map claims | agrees | fp | fn |
 |---|---|---|---|---|
-| against the reference decode | 19,607 B | 17,634 B (90% of claims are instruction starts) | 1,973 B | 4,860 B |
+| against the reference decode | 19,607 B | 18,354 B (94% of claims) | 1,253 B | 4,996 B |
 
-The trace settles which side is wrong for 1,101 of those 1,973 fp bytes: the
+(The reference decode *is* the shipped bank `$00` slices, so it was regenerated
+with them at `9fd1c0e`: its code grew from 22,494 to 23,350 bytes. 720 fp bytes
+became agreement — the dispatch-table handlers the old reference emitted as
+`db` — and 136 new fn bytes are handler runs no recording reaches. The map
+itself is unchanged: 19,607 B.)
+
+The trace settles which side is wrong for 1,101 of those 1,253 fp bytes: the
 CPU executed them, so the map is right and the reference decode is wrong. That
 is not a small thing — it is the retired "oracle" failing again, in bytes
 `engine.asm` lists as code with plausible-looking instructions. The remaining
-872 fp bytes were never executed, so they stay filed as the map's own risk.
+152 fp bytes were never executed, so they stay filed as the map's own risk.
 
-On the 4,860 bytes the map calls data and the reference calls code: no
-recording executed any of them either, so neither side has evidence. `$9052-$9EE9`
-is 2,678 of them — a run of routines with clean descents, which is a good
-argument for making a recording that reaches that part of the game rather than
-for loosening the plausibility test.
+On the 4,996 bytes the map calls data and the reference calls code: no
+recording executed any of them either, so neither side has evidence. The
+largest runs are `$A403-$A716` (788 B), `$982E-$9AC7` (666 B) and
+`$BA6C-BC95` (554 B) — the reference reaches them through `--auto-seeds`
+call patterns inside `db` runs, the same heuristic the retired oracle used —
+and `$9052-$9EE9` holds 923 of them across several shorter runs. That is a
+good argument for making a recording that reaches those parts of the game
+rather than for loosening the plausibility test.
 
 The third measure is the one that is actually gated. `make recomp-check`
 finishes by scoring **the source the build contains** — every committed slice,
@@ -397,8 +406,8 @@ tables, byte-exact.
 and the numbers are reproducible from the repo:
 
 ```
-bank $00: truth 22,494  map 19,607  tp 17,634  fp 1,973 (10%)  fn 4,860 (21%)
-          fp split: 1,101 executed (reference wrong), 872 never executed
+bank $00: truth 23,350  map 19,607  tp 18,354  fp 1,253 (6%)  fn 4,996 (21%)
+          fp split: 1,101 executed (reference wrong), 152 never executed
           fn: none of them executed in any recording
 ```
 
