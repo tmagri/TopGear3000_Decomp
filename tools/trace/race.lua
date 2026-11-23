@@ -9,6 +9,8 @@
 -- reaches ~2,900 bytes of code the attract and menu recordings never touch.
 local N = tonumber(os.getenv("TG_FRAMES") or "16000")
 local OUT = os.getenv("TG_OUT") or "/tmp/mt/race2"
+local out_path = string.match(OUT, "%.cdl$") and OUT or (OUT .. ".cdl")
+local png_path = string.gsub(out_path, "%.cdl$", ".cdl.png")
 local f = 0
 emu.addEventCallback(function()
   local inp = {}
@@ -23,12 +25,16 @@ emu.addEventCallback(function()
 end, emu.eventType.inputPolled)
 emu.addEventCallback(function()
   f = f + 1
+  if f == N - 1 then
+    local h = io.open(png_path, "wb")
+    if h then h:write(emu.takeScreenshot()); h:close() end
+  end
   if f == N then
     local cdl = emu.getCdlData(emu.memType.snesPrgRom)
     local parts = {}
     for i = 0, #cdl do parts[#parts+1] = string.char(cdl[i]) end
-    local fh = io.open(OUT .. ".cdl", "wb"); fh:write(table.concat(parts)); fh:close()
-    print("wrote " .. OUT)
+    local fh = io.open(out_path, "wb"); fh:write(table.concat(parts)); fh:close()
+    print("wrote " .. out_path)
     emu.stop(0)
   end
 end, emu.eventType.endFrame)

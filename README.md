@@ -175,37 +175,44 @@ Three tools made this:
 ### Ground truth: execution traces
 
 Static analysis cannot prove what is code, so the map is checked against
-**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 6 minutes):
-20,000 frames of attract mode, 14,000 frames through the option screens, and
-16,000 frames of a race. Mesen marks every byte of every instruction the CPU
-actually executed, with the M/X widths it had there. That is ground truth in
-one direction: executed bytes the map calls data are certainly wrong; map code
+**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 7 minutes):
+20,000 frames of attract mode, 14,000 frames through the option screens,
+16,000 frames of a championship race, and 12,000 frames of a 2-player VS-mode
+race (`tools/trace/twoplayer.lua` — the VS-mode setup menu and its race code
+live in bank `$0A $A500-$AE83`, which the other three recordings never
+execute). Mesen marks every byte of every instruction the CPU actually
+executed, with the M/X widths it had there. That is ground truth in one
+direction: executed bytes the map calls data are certainly wrong; map code
 that was not executed is merely untested.
 
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| call graph only (`--baseline`) | 77.8% of 73,657 | 1 | 1 |
-| executed entry points only (`--no-widths`) | 97.3% of 73,657 | 0 | 0 |
-| entry points + traced widths | 100% of 73,657 | 0 | 0 |
-| leave one bank's trace input out (`make trace-honest`) | **79.2%** of 73,657 | 0 | 0 |
+| call graph only (`--baseline`) | 75.2% of 76,878 | 1 | 1 |
+| executed entry points only (`--no-widths`) | 96.9% of 76,878 | 0 | 0 |
+| entry points + traced widths | 100% of 76,878 | 0 | 0 |
+| leave one bank's trace input out (`make trace-honest`) | **76.6%** of 76,878 | 0 | 0 |
 
-**Quote the 79.2%, not the 100%.** Both 100% figures are in-sample and
+**Quote the 76.6%, not the 100%.** Both 100% figures are in-sample and
 circular in the same way: executed bytes are inserted into the map before any
 checker counts misses, so the map built from a trace covers that trace by
 construction. `make trace-honest` rebuilds the whole map eight times, each
 time withholding one bank's seeds *and* widths, and scores that bank — 91.3%
-for `$00`, 65.1% `$01`, 92.2% `$02`, 74.2% `$03`, 68.1% `$05`, 29.3% `$06`,
-94.7% `$0A`, 100% `$04` (133 executed bytes). That is what this method can do
+for `$00`, 64.9% `$01`, 92.3% `$02`, 73.9% `$03`, 68.1% `$05`, 29.4% `$06`,
+52.7% `$0A`, 100% `$04` (160 executed bytes). That is what this method can do
 on gameplay nobody recorded, and it is the number to compare with `--baseline`
-(77.8%) when deciding whether another recording is worth making. The shipped-
+(75.2%) when deciding whether another recording is worth making. The shipped-
 source check below is in-sample too; its value is that it scores the bytes in
 the build, not a parallel in-memory map, and that the false-code half of it is
 not circular — a byte flagged data-only is a constraint the map must satisfy,
 not a fact it was seeded with.
 
-Bank `$06` is the weak spot and it is honest about why: 1,348 executed bytes,
+Bank `$06` is the weak spot and it is honest about why: 1,420 executed bytes,
 most of them reached only from inside the bank, so with the bank's own seeds
-removed the call graph has almost nothing to start from.
+removed the call graph has almost nothing to start from. Bank `$0A`'s out-of-
+sample figure (52.7%) is the price of its code being menu-conditional: the
+VS-mode routines only run in VS mode, so without that bank's seeds the call
+graph never enters them. The two-player recording exists precisely to make the
+*in-sample* gate cover that code, not to make the honest number look better.
 
 The second measure is `make eval`, which scores the map against bank `$00`'s
 slice-by-slice recompilation — a different descent written by a different
@@ -233,7 +240,7 @@ finishes by scoring **the source the build contains** — every committed slice,
 parsed from its `; $ADDR: byte ...` comments — against the trace:
 
 ```
-total: 73,657/73,657 = 100.0% of executed bytes are code in the shipped source;
+total: 76,878/76,878 = 100.0% of executed bytes are code in the shipped source;
        0 instruction(s) contain bytes the trace never fetched as code
 ```
 
@@ -249,11 +256,11 @@ data flag is used only to *reject* a decode, never to make one.
 `make trace-check` prints this per bank. Inputs from the logs:
 
 * `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
-  executed, with their traced widths (2,368 of them).
-* `data/trace_widths.txt` — the M/X widths of **all 73,657 executed bytes**,
-  run-length encoded (986 lines).
+  executed, with their traced widths (2,573 of them).
+* `data/trace_widths.txt` — the M/X widths of **all 76,878 executed bytes**,
+  run-length encoded (1,019 lines).
 * `data/trace_data.txt` — the runs of bytes Mesen flagged as data and never as
-  code (954 runs). Used only to reject decodes, never to create them.
+  code. Used only to reject decodes, never to create them.
 
 Three mechanisms consume them, and each exists because the one before it left
 a proven error behind:
@@ -274,7 +281,14 @@ a proven error behind:
    code, a byte no recording reached is not certainly data.
 
 The race recording matters most for bank `$02`: it took that bank from 88% to
-92% and added 2,230 executed bytes the menu recordings never reach.
+92% and added 2,230 executed bytes the menu recordings never reach. The
+two-player recording matters most for bank `$0A`: it adds 2,739 executed bytes
+the other three recordings never reach — the whole VS-mode setup menu and its
+race code, `$A509-$AE83` — and the map now decodes them as instructions
+(bank `$0A`'s shipped slice grew 215 lines of `db` into named instructions).
+It also caught a real decode in bank `$06`: `$E1BA-$E1E5` was emitted as
+`db` data until the 2-player run executed it as the HDMA scroll-curve loader
+it is.
 
 Dispatch tables are never decoded as code. `call_targets()` skips the
 operand of `JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer

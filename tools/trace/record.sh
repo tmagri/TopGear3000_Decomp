@@ -26,3 +26,12 @@ TG_FRAMES=16000 TG_OUT=$OUT/race.cdl "$MESEN" --testRunner --doNotSaveSettings \
   --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/race.lua \
   $ROOT/baserom/baserom.sfc >/dev/null 2>&1
 echo "recorded $OUT/race.cdl"
+# twoplayer: 2-player VS-mode race (the VS-mode setup menu and its race code
+# live in bank $0A $A500-$AE83, which the attract/menu/championship recordings
+# never execute; 2-player projection in bank $03)
+TG_FRAMES=12000 TG_OUT=$OUT/twoplayer.cdl "$MESEN" --testRunner --doNotSaveSettings \
+  --Snes.Port1.Type=SnesController --Snes.Port2.Type=SnesController \
+  --Debug.ScriptWindow.AllowIoOsAccess=true \
+  --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/twoplayer.lua \
+  $ROOT/baserom/baserom.sfc >/dev/null 2>&1
+echo "recorded $OUT/twoplayer.cdl"
