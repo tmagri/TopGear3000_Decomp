@@ -236,9 +236,9 @@ only two of the five (`ppu_dma_render`, `engine`), so every map-code byte in
 the boot block and the NMI/IRQ path — 1,249 B, of which the CPU executes
 1,101 B — counted as "fp" *by construction*: the reference had no opinion
 there, not a disagreement. With all five slices in, the real fp is
-**4 bytes, none of them executed in any recording**: `$809E` (a `BRA` the
-boot jumps over), `$89DA` (an `RTS` byte the NMI path skips), and two
-`LDA`-shaped bytes at `$EE0D-$EE0E` in data no trace has fetched. Those 4
+**4 bytes, none of them executed in any recording**: `$809E-$809F` (a `BRA`
+the boot jumps over), `$89DA` (an `RTS` byte the NMI path skips), and `$EE0D`
+(an `LDA`-shaped byte in data no trace has fetched). Those 4
 bytes are the map's own honest risk; instruction-start agreement is 8,591 of
 8,596 (99%).
 
