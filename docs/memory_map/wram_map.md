@@ -82,8 +82,11 @@ The game sets Direct Page `D = $0000` during engine execution (TCD at
 > Measured: `$2000–$3FFF` (peak 5,523 writes/byte) and `$4000–$7FFF` (peak
 > 13,199) are written in all four recordings (`in-every 8192/8192` and
 > `16384/16384` respectively in `data/wram_activity.txt`'s region table) —
-> consistent with table regeneration per scene, not per-frame writes. The
-> `$7F:0000` bank is fully written (every byte nonzero, `in-every 65536/65536`)
-> with per-byte counts up to 12,153 — the decompression workspace is used and
-> reused. Specific boundaries between geometry data and workspace remain
-> unverified.
+> consistent with table regeneration per scene, not per-frame writes.
+> `$7E:8000–$7E:FFFF` is *not* dead space: 32,436/32,768 bytes are written
+> in at least one recording and 31,536/32,768 in all four (peak 5,863) —
+> it aliases the low 32 KB of bank `$7F`'s decompression workspace, so the
+> same bytes are reachable by two addresses. The `$7F:0000` bank is fully
+> written (every byte nonzero, `in-every 65536/65536`) with per-byte counts
+> up to 12,153 — the decompression workspace is used and reused. Specific
+> boundaries between geometry data and workspace remain unverified.
