@@ -83,10 +83,14 @@ The game sets Direct Page `D = $0000` during engine execution (TCD at
 > 13,199) are written in all four recordings (`in-every 8192/8192` and
 > `16384/16384` respectively in `data/wram_activity.txt`'s region table) —
 > consistent with table regeneration per scene, not per-frame writes.
-> `$7E:8000–$7E:FFFF` is *not* dead space: 32,436/32,768 bytes are written
-> in at least one recording and 31,536/32,768 in all four (peak 5,863) —
-> it aliases the low 32 KB of bank `$7F`'s decompression workspace, so the
-> same bytes are reachable by two addresses. The `$7F:0000` bank is fully
-> written (every byte nonzero, `in-every 65536/65536`) with per-byte counts
-> up to 12,153 — the decompression workspace is used and reused. Specific
-> boundaries between geometry data and workspace remain unverified.
+> `$7E:8000–$7E:FFFF` is the high half of WRAM bank 1 — a **distinct bank**
+> from `$7F`, not a mirror of it (the only WRAM mirroring is the low 8 KB
+> into banks `$00–$3F`/`$80–$BF`; the game addresses this range directly,
+> e.g. `LDA $7EFA3C,X` in `subroutines.asm`, and copies bank-to-bank with
+> `MVN $7E,$7F` in `bank02_code.asm`, which would be meaningless if they
+> aliased). It is live: 32,436/32,768 bytes written in at least one
+> recording, 31,536/32,768 in all four (peak 5,863), with 332 bytes no
+> recording touched. The `$7F:0000` bank is fully written (every byte
+> nonzero, `in-every 65536/65536`) with per-byte counts up to 12,153 — the
+> decompression workspace is used and reused. Specific boundaries between
+> geometry data and workspace remain unverified.

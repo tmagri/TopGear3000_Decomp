@@ -205,9 +205,9 @@ def main():
                ("OAM $0200-$03FF", 0x0200, 0x03FF), ("$0400-$07FF", 0x0400, 0x07FF),
                ("$0800-$1FFF", 0x0800, 0x1FFF), ("HDMA $2000-$3FFF", 0x2000, 0x3FFF),
                ("BG $4000-$7FFF", 0x4000, 0x7FFF),
-               # `$7E:8000` and `$7F:0000` are listed separately even though
-               # they alias the same 32 KB: the map is addressed per bank, and
-               # lives at, not that two CPUs see the same silicon.
+               # `$7E:8000-$7E:FFFF` is WRAM bank 1's high half — a distinct
+               # 32 KB from bank `$7F`'s $0000-$FFFF halves; both are listed
+               # because the map is addressed per CPU bank.
                ("$7E:8000-$7E:FFFF", 0x08000, 0x0FFFF),
                ("$7F:0000-$7F:FFFF", 0x10000, 0x1FFFF)]
     region_rows = []  # (region, union_count, in_every_count, total, peak writes/byte)
