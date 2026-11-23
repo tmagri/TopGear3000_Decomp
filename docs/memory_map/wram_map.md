@@ -37,11 +37,11 @@ The game sets Direct Page `D = $0000` during engine execution (TCD at
 | `$7E:000E` | 2B | `JOY1_TRIG` | **ACTIVE** — P1 trigger, `ORA $0E : AND $0C` at `bank03_code.asm:225-227`. 19.6K–56.4K writes; edge spikes in snapshots. |
 | `$7E:0010` | 2B | `JOY2_HELD` | **ACTIVE** — P2 debounced latch from the `$4017` strobe chain (`bank03_code.asm:242-248`). Written every frame (11.9K–39.9K), but held word stays 0 / aliases FFFF↔0000 churn: no real port-2 data in these recordings. |
 | `$7E:0012` | 2B | `JOY2_TRIG` | **ACTIVE** — P2 trigger latch; snapshots show transient `0x3F3F` from the strobe chain. 16.7K–76.3K writes. |
-| `$7E:0014`–`$0016` | 2+2B | `JOY3` multitap latches | **ACTIVE (latch), never real data** — the strobe chain debounces multitap slots here (`bank03_code.asm:249-255, 290-295`). 28.3K–76.1K writes. No multitap configured in any recording: values pin at 0/1. |
-| `$7E:0018`–`$001E` | 3×2B | `JOY4`/`JOY5` multitap latches | **ACTIVE (latch), never real data** — same chain (`bank03_code.asm:262-275, 297-309`). 28.3K–76.1K writes. |
-| ~~`$7E:0020`~~ | 2B | ~~`JOY3_HELD`~~ | **CORRECTED** — this is the *raw serial shift accumulator* for the `$4017` strobe (`ROL $21`, `bank03_code.asm:315`), not a player latch. Written every frame (251K–359K per recording) with pinned values even in the no-button attract run. |
-| ~~`$7E:0022`~~ | 2B | ~~`JOY4_HELD`~~ | **CORRECTED** — the second raw shift accumulator (`ROL $23`, `bank03_code.asm:317`). Same 251K–359K writes, pinned values. |
-| `$7E:003E` | 2B | `PHASE_STEP` (was `GAME_STATE`) | **CORRECTED** — the `JSR ($F1E3,X)` dispatch (`engine.asm:9352-9355`) indexes it, but it is not a persistent scene index: measured staying `0` through the twoplayer recording's title→VS-menu→race scene changes, and cycling `0x00–0x0C` every frame during championship racing (a per-frame phase/step within the current scene handler; also used as a countdown, `DEC $3E` at `engine.asm:5330`, sign-tested at `:5320`). |
+| `$7E:0014`–`$0017` | 2+2B | `JOY3` multitap latches (`$14` held, `$16` trig) | **ACTIVE (latch), never real data** — the strobe chain debounces the P3 slot here (`bank03_code.asm:251-255`, pinned to `$0001` at `:290-295`). 28.3K–76.1K writes per recording. No multitap configured: held word pins at 0/1 with a transient `$3F` from the chain (measured range `00–3F`). |
+| `$7E:0018`–`$001F` | 4×2B | `JOY4`/`JOY5` multitap latches (`$18`/`$1A` P4, `$1C`/`$1E` P5) | **ACTIVE (latch), never real data** — same chain (`bank03_code.asm:264-275`, pinned at `:297-309`). 28.3K–76.1K writes per recording; same pinned 0/1 + transient `$3F` values (range `00–3F`). |
+| ~~`$7E:0020`~~ | 2B | ~~`JOY3_HELD`~~ | **CORRECTED** — this is the *raw serial shift accumulator* for the `$4017` strobe (`ROL $21`, `bank03_code.asm:315`), not a player latch. 215K–359K writes per recording with pinned values even in the no-button attract run. |
+| ~~`$7E:0022`~~ | 2B | ~~`JOY4_HELD`~~ | **CORRECTED** — the second raw shift accumulator (`ROL $23`, `bank03_code.asm:317`). Same 215K–359K writes, pinned values. |
+| `$7E:003E` | 2B | `PHASE_STEP` (was `GAME_STATE`) | **CORRECTED** — the `JSR ($F1E3,X)` dispatch (`engine.asm:9352-9355`) indexes it, but it is not a persistent scene index and not a per-frame cycle. Measured: 305–2,930 writes per recording — only 680 over the whole 16,000-frame race, with 0–24 snapshot transitions — so it changes at scene/phase boundaries, not every frame. It stayed `0` through all of the twoplayer recording's title→VS-menu→race scene changes. Also used as a signed countdown (`DEC $3E` at `engine.asm:5330`, sign-tested at `:5320`). |
 | `$7E:0040` | 2B | `STATE_FRAME` | **ACTIVE** — 23–1,399 writes; varies with scene activity. |
 | `$7E:0042` | 2B | `MENU_ANIM` | **ACTIVE** — 299–5,075 writes, value range `00–A6`. |
 | `$7E:0048` | 2B | `MENU_SLOT` | **ACTIVE** — 327–5,251 writes. |
@@ -80,8 +80,10 @@ The game sets Direct Page `D = $0000` during engine execution (TCD at
 ## Track Projection & HDMA Buffers ($7E:2000–$7F:FFFF)
 
 > Measured: `$2000–$3FFF` (peak 5,523 writes/byte) and `$4000–$7FFF` (peak
-> 13,199) are written in all four recordings — consistent with table
-> regeneration per scene, not per-frame writes. The `$7F:0000` bank is fully
-> written (every byte nonzero) with per-byte counts up to 12,153 — the
-> decompression workspace is used and reused. Specific boundaries between
-> geometry data and workspace remain unverified.
+> 13,199) are written in all four recordings (`in-every 8192/8192` and
+> `16384/16384` respectively in `data/wram_activity.txt`'s region table) —
+> consistent with table regeneration per scene, not per-frame writes. The
+> `$7F:0000` bank is fully written (every byte nonzero, `in-every 65536/65536`)
+> with per-byte counts up to 12,153 — the decompression workspace is used and
+> reused. Specific boundaries between geometry data and workspace remain
+> unverified.

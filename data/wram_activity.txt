@@ -9,8 +9,8 @@ ACTIVE   $00000C-$00000D    JOY1_HELD                194 00-82     attract=39900
 ACTIVE   $00000E-$00000F    JOY1_TRIG                201 00-82     attract=56351, menus_race=45404, race=51680, twoplayer=19639
 ACTIVE   $000010-$000011    JOY2_HELD                  1 00-01     attract=39900, menus_race=27899, race=31899, twoplayer=11950
 ACTIVE   $000012-$000013    JOY2_TRIG                  2 00-3F     attract=76293, menus_race=59348, race=67622, twoplayer=16709
-ACTIVE   $000014-$000016    JOY3 multitap latches      3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
-ACTIVE   $000018-$00001E    JOY4/JOY5 multitap latches     3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
+ACTIVE   $000014-$000017    JOY3 multitap latches ($14 held, $16 trig)     3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
+ACTIVE   $000018-$00001F    JOY4/JOY5 multitap latches ($18/$1A P4, $1C/$1E P5)     3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
 ACTIVE   $000020-$000021    JOY3_HELD                  1 00-FF     attract=359052, menus_race=251051, race=287051, twoplayer=215049
 ACTIVE   $000022-$000023    JOY4_HELD                  1 00-01     attract=359052, menus_race=251051, race=287051, twoplayer=215049
 ACTIVE   $00003E-$00003F    PHASE_STEP (was GAME_STATE)    24 00-0C     attract=2732, menus_race=305, race=680, twoplayer=2930
@@ -30,3 +30,15 @@ ACTIVE   $00019A-$00019B    APU communication queue status flag    34 00-C0     
 ACTIVE   $000200-$0003FF    PPU OAM buffer (DMA'd to $2104)   257 00-FF     attract=26123, menus_race=25722, race=25931, twoplayer=32540
 ACTIVE   $00036E-$00038F    Menu option table / string dispatch offsets     1 00-59     attract=10, menus_race=8, race=8, twoplayer=3
 ACTIVE   $000393-$0003B0    Player configuration attribute array     3 00-80     attract=10, menus_race=8, race=8, twoplayer=3
+
+# per-region write activity (bytes with writeCount > 0):
+# union = written in at least one recording; in-every = written in ALL recordings.
+region                        union     in-every peak writes/byte
+DP $0000-$00FF            256/256      256/256             359052
+stack $0100-$01FF         256/256      256/256            1396980
+OAM $0200-$03FF           512/512      512/512              32540
+$0400-$07FF              1024/1024    1024/1024             24155
+$0800-$1FFF              6144/6144    6144/6144            875700
+HDMA $2000-$3FFF         8192/8192    8192/8192              5523
+BG $4000-$7FFF          16384/16384  16384/16384            13199
+$7F:0000-$7F:FFFF       65536/65536  65536/65536            12153

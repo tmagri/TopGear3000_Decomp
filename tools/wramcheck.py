@@ -91,8 +91,18 @@ ROW_RE = re.compile(r"^\|\s*~{0,2}\s*`\$([0-9A-Fa-f]{2}):([0-9A-Fa-f]{4})`~{0,2}
 
 
 def parse_size(size):
-    """'2+2B' -> 4, '3×2B' -> 6, '24B' -> 24, '512B' -> 512."""
-    return sum(int(p) for p in re.split(r"[+×x]", size))
+    """'2+2B' -> 4, '3×2B' -> 6, '4×2B' -> 8, '24B' -> 24.
+    A trailing 'B' is accepted and stripped. '+' adds parts; '×'/'x'
+    multiplies factors within a part (3×2B = three 2-byte words = 6 bytes,
+    not 3+2=5)."""
+    size = size.strip().rstrip("Bb")
+    total = 0
+    for part in size.split("+"):
+        prod = 1
+        for factor in re.split(r"[×x]", part):
+            prod *= int(factor)
+        total += prod
+    return total
 
 
 def parse_map(path):
@@ -112,6 +122,11 @@ def parse_map(path):
             off2 = int(addr2, 16) + (0x10000 if bank1 == 0x7F else 0)
             if off2 < off1 & 0xFFFF and bank1 == 0x7E:
                 off2 |= off1 & 0x10000
+            if off2 - off1 + 1 != parse_size(size):
+                # the address span wins (it is what gets scored); say so loudly
+                print(f"warning: {path}:{ln}: declared size {size}B != address span "
+                      f"${off1:06X}-${off2:06X} ({off2 - off1 + 1}B); scoring the span",
+                      file=sys.stderr)
         else:
             off2 = off1 + parse_size(size) - 1
         entries.append((off1, off2, parse_size(size),
@@ -186,22 +201,28 @@ def main():
                     print(f"  frame {f:6d}: 0x{v:02X}")
                 prev = v
 
+    regions = [("DP $0000-$00FF", 0x0000, 0x00FF), ("stack $0100-$01FF", 0x0100, 0x01FF),
+               ("OAM $0200-$03FF", 0x0200, 0x03FF), ("$0400-$07FF", 0x0400, 0x07FF),
+               ("$0800-$1FFF", 0x0800, 0x1FFF), ("HDMA $2000-$3FFF", 0x2000, 0x3FFF),
+               ("BG $4000-$7FFF", 0x4000, 0x7FFF), ("$7F:0000-$7F:FFFF", 0x10000, 0x1FFFF)]
+    region_rows = []  # (region, union_count, in_every_count, total, peak writes/byte)
+    for nm, a, b in regions:
+        mx = nz = inter = 0
+        for off in range(a, b + 1):
+            ws = [art.write[off] for art in arts]
+            if any(ws):
+                nz += 1
+                mx = max(mx, max(ws))
+            if all(ws):
+                inter += 1
+        region_rows.append((nm, nz, inter, b - a + 1, mx))
+
     if args.regions or not args.map:
-        print("\nper-region write activity (union across artifacts):")
-        regions = [("DP $0000-$00FF", 0x0000, 0x00FF), ("stack $0100-$01FF", 0x0100, 0x01FF),
-                   ("OAM $0200-$03FF", 0x0200, 0x03FF), ("$0400-$07FF", 0x0400, 0x07FF),
-                   ("$0800-$1FFF", 0x0800, 0x1FFF), ("HDMA $2000-$3FFF", 0x2000, 0x3FFF),
-                   ("BG $4000-$7FFF", 0x4000, 0x7FFF), ("$7F:0000-$7F:FFFF", 0x10000, 0x1FFFF)]
-        print(f"  {'region':22s} {'bytes written':>14s} {'max writes/byte':>16s}")
-        for nm, a, b in regions:
-            mx = 0
-            nz = 0
-            for off in range(a, b + 1):
-                w = max((art.write[off] for art in arts), default=0)
-                if w:
-                    nz += 1
-                    mx = max(mx, w)
-            print(f"  {nm:22s} {nz:10d}/{b - a + 1:<4d} {mx:16d}")
+        print("\nper-region write activity:")
+        print("  union = written in at least one recording; in-every = written in ALL recordings")
+        print(f"  {'region':22s} {'union':>14s} {'in-every':>14s} {'max writes/byte':>16s}")
+        for nm, nz, inter, tot, mx in region_rows:
+            print(f"  {nm:22s} {nz:8d}/{tot:<5d} {inter:8d}/{tot:<5d} {mx:16d}")
 
     if args.map:
         entries = parse_map(args.map)
@@ -235,8 +256,14 @@ def main():
             lines.append(f"{'verdict':8s} {'address':<18s} {'label':22s} {'chg':>5s} {'range':9s} max write counts")
             for v, addr, label, chg, rng, per in rows:
                 lines.append(f"{v:8s} {addr:<18s} {label:22s} {chg:5d} {rng:9s} {per}")
+            lines.append("")
+            lines.append("# per-region write activity (bytes with writeCount > 0):")
+            lines.append("# union = written in at least one recording; in-every = written in ALL recordings.")
+            lines.append(f"{'region':22s} {'union':>12s} {'in-every':>12s} {'peak writes/byte':>16s}")
+            for nm, nz, inter, tot, mx in region_rows:
+                lines.append(f"{nm:22s} {nz:6d}/{tot:<5d} {inter:6d}/{tot:<5d} {mx:16d}")
             out.write_text("\n".join(lines) + "\n")
-            print(f"exported {len(rows)} rows to {out}")
+            print(f"exported {len(rows)} rows + {len(region_rows)} regions to {out}")
 
 
 if __name__ == "__main__":
