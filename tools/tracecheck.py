@@ -206,8 +206,8 @@ def check_shipped(paths, cdl, rom, show_bad=10):
                                if len(raw) == 3 and raw[0] in (0x7C, 0xFC)
                                and 0x8000 <= (raw[1] | (raw[2] << 8)) < 0x10000})
         for t in tables_named:
-            entries = R.bounded_table(data, t)
-            span = set(range(t, t + 2 * len(entries)))
+            start, entries = R.bounded_table(data, t)
+            span = set(range(start, start + 2 * len(entries)))
             hit = len(span & own)
             if hit:
                 table_bad += hit

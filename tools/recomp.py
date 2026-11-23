@@ -533,12 +533,21 @@ def table_entries(data, addr, limit=256):
 
 
 def bounded_table(data, table):
-    """Entries of a JMP/JSR (abs,X) table, cut where the table must end.
+    """(start, entries) of a JMP/JSR (abs,X) table, cut where it must end.
+
+    `start` is the address of the first entry word, which is `table` itself
+    unless the naming instruction sits directly before its table: then the
+    word at `table` is the instruction's own operand bytes (`JMP ($F54B,X)`
+    at $F54A makes the word at $F54B read $F54B) and the entries begin at
+    table+2. That operand slot legitimately belongs to the instruction, so
+    it is excluded from the span, and a leading self-referential word is
+    skipped rather than read as a (zero-terminated) table.
 
     table_entries() reads words until one leaves $8000-$FFFF, which walks
-    straight on into the code after the table. Bank $00's table at $9EEA reads
-    17 words; the 17th, $93B9, is the handler's own bytes at $9F0C (`B9 93`
-    read as a word). Two cuts that follow from the layout, not a guess:
+    straight on into the code after the table. Bank $00's table at $9EEA
+    reads 17 words; the 17th, $93B9, is the handler's own bytes at $9F0C
+    (`B9 93` read as a word). Two cuts that follow from the layout, not a
+    guess:
 
       * a table cannot extend into code it points at, so it ends at the
         lowest entry above the table start: for $9EEA that is $9F0A, giving
@@ -546,11 +555,16 @@ def bounded_table(data, table):
       * an entry pointing back into the table read so far is a byte pair of
         the next handler, not a pointer.
 
-    The bound is a bound, not a proof: the five repeated $9F3C entries inside
-    the 16 survive it and are accepted only because $9F3C is real code.
-    (Shared with bankmap.py, and by the auto-seed filter in main().)
+    The bound is a bound, not a proof: the five repeated $9F3C entries
+    inside the 16 survive it and are accepted only because $9F3C is real
+    code. (Shared with bankmap.py, and by the auto-seed filter in main().)
     """
     entries = table_entries(data, table)
+    start = table
+    if entries and entries[0] == table:
+        # the naming instruction's own operand slot; entries start after it
+        entries = entries[1:]
+        start = table + 2
     above = [e for e in entries if e > table]
     limit = (min(above) - table) // 2 if above else len(entries)
     out = []
@@ -558,7 +572,7 @@ def bounded_table(data, table):
         if table <= e < table + 2 * (len(out) + 1):
             break
         out.append(e)
-    return out
+    return start, out
 
 
 # ---------------------------------------------------------------------------
@@ -831,14 +845,25 @@ def main(argv=None):
             # mis-splitting the real handler at $9F0A. Candidates inside a
             # table span are dropped; the entries are offered instead,
             # through the same overlap/suspect trial gate as every other
-            # candidate.
-            spans = []
-            for site, mn, tbl in region.indirect:
-                if isinstance(tbl, int) and not any(s[0] == tbl for s in spans):
-                    entries = bounded_table(data, tbl)
-                    if entries:
-                        spans.append((tbl, entries))
-            for tbl, entries in sorted(spans):
+            # candidate. Tables are collected from region.indirect AND from
+            # region.code: a trace-inserted JMP (abs,X) never appears in
+            # region.indirect, and its table must be protected anyway.
+            tbls = {tbl for _a, _m, tbl in region.indirect if isinstance(tbl, int)}
+            for insn in region.code.values():
+                if insn.mode == "indx" and insn.mnem in FLOW:
+                    t = insn.target()
+                    if isinstance(t, int):
+                        tbls.add(t)
+            spans = []   # (entry-span start, entries) — do NOT name the loop
+            #            variables `start`/`end`: they would shadow the
+            #            region bounds below (a RAM-dispatch JMP ($0008,X)
+            #            once rebound `start` to $0008 and the whole region
+            #            rebuilt over the wrong span).
+            for tbl in sorted(tbls):
+                span_start, entries = bounded_table(data, tbl)
+                if entries and not any(s[0] == span_start for s in spans):
+                    spans.append((span_start, entries))
+            for span_start, entries in sorted(spans):
                 for e in entries:
                     if e in region.code or e in region._own or \
                             any(c[0] == e for c in pending) or \
@@ -847,7 +872,7 @@ def main(argv=None):
                     pending.append((e, 16, 16))
             for candidate in list(pending):
                 tgt = candidate[0]
-                if any(tbl <= tgt < tbl + 2 * len(es) for tbl, es in spans):
+                if any(s0 <= tgt < s0 + 2 * len(es) for s0, es in spans):
                     pending.remove(candidate)
                     continue
                 if tgt in region.code or tgt in region._own:

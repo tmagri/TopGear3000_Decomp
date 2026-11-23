@@ -227,19 +227,20 @@ both directions:
 
 | bank `$00` | map claims | agrees | fp | fn |
 |---|---|---|---|---|
-| against the reference decode | 19,607 B | 18,354 B (94% of claims) | 1,253 B | 4,996 B |
+| against the reference decode | 19,607 B | 19,603 B (99.98% of claims) | 4 B | 4,996 B |
 
-(The reference decode *is* the shipped bank `$00` slices, so it was regenerated
-with them at `9fd1c0e`: its code grew from 22,494 to 23,350 bytes. 720 fp bytes
-became agreement — the dispatch-table handlers the old reference emitted as
-`db` — and 136 new fn bytes are handler runs no recording reaches. The map
-itself is unchanged: 19,607 B.)
-
-The trace settles which side is wrong for 1,101 of those 1,253 fp bytes: the
-CPU executed them, so the map is right and the reference decode is wrong. That
-is not a small thing — it is the retired "oracle" failing again, in bytes
-`engine.asm` lists as code with plausible-looking instructions. The remaining
-152 fp bytes were never executed, so they stay filed as the map's own risk.
+The reference decode *is* the shipped bank `$00` slices — **all five of them**
+(`init`, `subroutines`, `ppu_dma_render`, `interrupts`, `engine`), since
+`9fd1c0e` regenerating `engine.asm`. An earlier version of this score listed
+only two of the five (`ppu_dma_render`, `engine`), so every map-code byte in
+the boot block and the NMI/IRQ path — 1,249 B, of which the CPU executes
+1,101 B — counted as "fp" *by construction*: the reference had no opinion
+there, not a disagreement. With all five slices in, the real fp is
+**4 bytes, none of them executed in any recording**: `$809E` (a `BRA` the
+boot jumps over), `$89DA` (an `RTS` byte the NMI path skips), and two
+`LDA`-shaped bytes at `$EE0D-$EE0E` in data no trace has fetched. Those 4
+bytes are the map's own honest risk; instruction-start agreement is 8,591 of
+8,596 (99%).
 
 On the 4,996 bytes the map calls data and the reference calls code: no
 recording executed any of them either, so neither side has evidence. The
@@ -406,8 +407,8 @@ tables, byte-exact.
 and the numbers are reproducible from the repo:
 
 ```
-bank $00: truth 23,350  map 19,607  tp 18,354  fp 1,253 (6%)  fn 4,996 (21%)
-          fp split: 1,101 executed (reference wrong), 152 never executed
+bank $00: truth 24,599  map 19,607  tp 19,603  fp 4 (0%)  fn 4,996 (20%)
+          fp split: 0 executed, 4 never executed (the map's own risk)
           fn: none of them executed in any recording
 ```
 

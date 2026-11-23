@@ -44,8 +44,15 @@ ROOT = Path(__file__).resolve().parent.parent
 # cross-tool agreement, not an independent measurement — that is
 # tracecheck.py's job. Disagreement here is a lead, not a verdict: one of the
 # two decodes is wrong about those bytes.
+#
+# ALL five slices. An earlier version listed only ppu_dma_render + engine, so
+# every map-code byte in init/subroutines/interrupts (1,249 B, of which the CPU
+# executes 1,101 B — the boot code) scored fp by construction: the reference
+# had no opinion there, not a disagreement.
 REFERENCES = {
-    0x00: ["src/asm/bank00/ppu_dma_render.asm", "src/asm/bank00/engine.asm"],
+    0x00: ["src/asm/bank00/init.asm", "src/asm/bank00/subroutines.asm",
+           "src/asm/bank00/ppu_dma_render.asm", "src/asm/bank00/interrupts.asm",
+           "src/asm/bank00/engine.asm"],
 }
 
 

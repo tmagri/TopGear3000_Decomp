@@ -276,9 +276,13 @@ class Bank:
         self.seeds.append((addr, m, x))
         for a, mn, tbl in trial.indirect:
             if isinstance(tbl, int) and 0x8000 <= tbl < 0x10000:
-                entries = bounded_table(self.data, tbl)
+                start, entries = bounded_table(self.data, tbl)
                 if entries:
-                    self.tables.setdefault(tbl, entries)
+                    # keyed by the entry-span start: when the naming
+                    # JMP/JSR (abs,X) sits directly before its table, the
+                    # operand slot (the two bytes at `tbl`) legitimately
+                    # belongs to that instruction, not to the table
+                    self.tables.setdefault(start, entries)
         return True
 
     # -- what the accepted code points at ---------------------------------
@@ -564,13 +568,28 @@ def table_bytes_as_code(banks):
     in the map before commit ca7df1f, which is why `call_targets()` skips
     indirect operands and `bounded_table()` cuts a table at its lowest entry
     above itself.)
+
+    Tables are collected from `bank.tables` (recorded when an accepted seed's
+    descent met the naming instruction) AND discovered from the map's own
+    decoded JMP/JSR (abs,X) instructions: a naming instruction that entered the
+    map by trace insertion records no table, and its span must be checked
+    anyway (bank $03's `$F54B` — `JMP ($F54B,X)` at `$F54A`, entries at
+    `$F54D-$F554` — was unchecked that way).
     """
     total = 0
     for bank in banks:
         covered = set()
         for start, insn in bank.code.items():
             covered.update(range(start, start + insn.length))
-        for table, entries in bank.tables.items():
+        tables = dict(bank.tables)
+        for start, insn in bank.code.items():
+            if insn.mode == "indx" and insn.mnem in R.FLOW:
+                tbl = insn.target()
+                if isinstance(tbl, int) and 0x8000 <= tbl < 0x10000:
+                    s, entries = bounded_table(bank.data, tbl)
+                    if entries:
+                        tables.setdefault(s, entries)
+        for table, entries in tables.items():
             total += len(set(range(table, table + 2 * len(entries))) & covered)
     return total
 
@@ -690,6 +709,13 @@ def emit_check(banks):
               + ("  (committed source != map: run make codemap)" if stale else ""))
         if not ok or stale:
             failed += 1
+    # The map-side half of the dispatch-table gate: table_bytes_as_code()
+    # used to be a print in report(), which `--quiet` (the recomp-check
+    # invocation) suppressed — a hand-run number no gate could fail on.
+    bad = table_bytes_as_code(banks)
+    print(f"--- dispatch-table bytes inside instructions (map): {bad}")
+    if bad:
+        failed += 1
     return 1 if failed else 0
 
 
