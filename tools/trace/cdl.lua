@@ -14,6 +14,18 @@ for item in string.gmatch(os.getenv("TG_SEQ") or "start:60", "[^,]+") do
 end
 local schedule, t = {}, 300
 for rep = 1, 1 do for _, s in ipairs(seq) do t = t + s[2]; schedule[t] = s[1] end end
+-- Optional WRAM sampler (records per-byte write/read counts + low-page
+-- snapshots; see tools/trace/wram.lua). record.sh exports TG_TRACE_DIR.
+-- Hooks are no-ops when TG_WRAM is unset or the module cannot load.
+local wram = (function()
+  local dir = os.getenv("TG_TRACE_DIR")
+  if not dir then return { on_frame = function() end, on_end = function() end } end
+  local ok, m = pcall(dofile, dir .. "/wram.lua")
+  if ok and type(m) == "table" then return m end
+  print("[cdl] wram.lua failed to load: " .. tostring(m))
+  return { on_frame = function() end, on_end = function() end }
+end)()
+
 local drive_from = t + 300
 local f = 0
 emu.addEventCallback(function()
@@ -27,8 +39,10 @@ emu.addEventCallback(function()
 end, emu.eventType.inputPolled)
 emu.addEventCallback(function()
   f = f + 1
+  wram.on_frame(f)
   if f == N - 1 then local h = io.open(OUT .. ".png", "wb"); h:write(emu.takeScreenshot()); h:close() end
   if f == N then
+    wram.on_end(f)
     local cdl = emu.getCdlData(emu.memType.snesPrgRom)
     local parts = {}
     for i = 0, #cdl do parts[#parts+1] = string.char(cdl[i]) end

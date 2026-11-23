@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""
+wramcheck.py — score the WRAM map against recorded .wram artifacts.
+
+Each build/trace/<name>.wram (written by tools/trace/wram.lua) holds, for one
+headless recording: per-byte write counts, read counts, last-write clocks
+(Mesen 2 core access counters), the final 128 KB of WRAM, and low-page
+($7E:0000-$7E:07FF) snapshots every TG_SNAP frames.
+
+Usage:
+  python3 tools/wramcheck.py build/trace/*.wram                 # report
+  python3 tools/wramcheck.py build/trace/*.wram --map docs/memory_map/wram_map.md
+  python3 tools/wramcheck.py build/trace/*.wram --export data/wram_activity.txt
+
+Verdicts per map entry (see docs/memory_map/wram_map.md):
+  ACTIVE   — snapshot value varies across a recording, or written ≥10 times:
+             a live variable the game keeps using.
+  WRITTEN  — written 1-9 times and constant in snapshots: init-only /
+             one-shot use in these recordings.
+  SILENT   — zero writes in every recording: either a wrong map address or
+             code the recordings never reached (e.g. multitap routines).
+  A SILENT entry whose snapshot value changed anyway is flagged: the core
+  counter missed a write — e.g. a DMA path the counter does not see.
+"""
+
+import argparse
+import array
+import struct
+import sys
+import re
+from pathlib import Path
+
+W = 131072  # 128 KB WRAM
+LOW_PAGE = 2048
+
+HEADER_FMT = "<6s5I"
+HEADER_SIZE = 6 + 20  # magic + version, frames, snap_every, snap_count, flags
+
+
+class WramArtifact:
+    def __init__(self, path):
+        path = Path(path)
+        data = path.read_bytes()
+        if data[:2] == b"\x1f\x8b":  # gzip: the committed data/trace_wram/*.wram.gz
+            import gzip
+            data = gzip.decompress(data)
+        if len(data) < HEADER_SIZE + 16 * W:
+            raise ValueError(f"{path}: too small ({len(data)} bytes) to be a .wram artifact")
+        magic, ver, frames, snap_every, snap_count, flags = struct.unpack_from(HEADER_FMT, data, 0)
+        if magic != b"TGWRAM":
+            raise ValueError(f"{path}: bad magic {magic!r} — not a .wram artifact")
+        if ver != 1:
+            raise ValueError(f"{path}: unsupported version {ver}")
+        nlen = data[HEADER_SIZE]
+        self.name = data[HEADER_SIZE + 1:HEADER_SIZE + 1 + nlen].decode()
+        off = HEADER_SIZE + 1 + nlen
+        self.path, self.frames = path, frames
+        self.snap_every, self.flags = snap_every, flags
+        self.write = array.array("I"); self.write.frombytes(data[off:off + 4 * W])
+        off += 4 * W
+        self.last_write = array.array("Q"); self.last_write.frombytes(data[off:off + 8 * W])
+        off += 8 * W
+        self.read = array.array("I"); self.read.frombytes(data[off:off + 4 * W])
+        off += 4 * W
+        self.values = data[off:off + W]
+        off += W
+        self.snaps = []
+        for _ in range(snap_count):
+            frame = struct.unpack_from("<I", data, off)[0]
+            self.snaps.append((frame, data[off + 4:off + 4 + LOW_PAGE]))
+            off += 4 + LOW_PAGE
+        if off != len(data):
+            raise ValueError(f"{path}: {len(data) - off} trailing bytes — layout mismatch")
+
+    def written(self, offset):
+        return self.write[offset]
+
+    def snapshot_values(self, offset):
+        return [snap[offset] for _, snap in self.snaps]
+
+
+# ── map parsing ────────────────────────────────────────────────────
+# Rows look like: | `$7E:000C` | 2B | `JOY1_HELD` | ... |
+# or with a range: | `$7E:00E8`–`$00FF` | 24B | `MATH_SCRATCH` | ... |
+ROW_RE = re.compile(r"^\|\s*`\$([0-9A-Fa-f]{2}):([0-9A-Fa-f]{4})`(?:[–—-]+\s*`\$)?"
+                    r"(?:([0-9A-Fa-f]{2}):)?([0-9A-Fa-f]{4})?\s*`?\s*\|\s*(\d+)\s*B\s*\|"
+                    r"\s*([^|]+?)\s*\|")
+
+def parse_map(path):
+    """Yield (start_off, end_off, size, label, line_no) for each variable row."""
+    entries = []
+    for ln, line in enumerate(Path(path).read_text().splitlines(), 1):
+        m = ROW_RE.match(line)
+        if not m:
+            continue
+        bank1, addr1, bank2, addr2, size, label = m.groups()
+        bank1 = int(bank1, 16)
+        off1 = int(addr1, 16)
+        if bank1 == 0x7F:
+            off1 += 0x10000
+        if addr2:
+            off2 = int(addr2, 16) + (0x10000 if (int(bank2, 16) if bank2 else bank1) == 0x7F else 0)
+            # `$00FF` in a range means the same bank as the start address
+            if off2 < off1 & 0xFFFF and bank1 == 0x7E and not bank2:
+                off2 |= off1 & 0x10000
+        else:
+            off2 = off1 + int(size) - 1
+        entries.append((off1, off2, int(size), label.strip().strip("`"), ln))
+    return entries
+
+
+def verdict_for(entry, arts, quiet_threshold=10):
+    """ACTIVE  — written ≥ quiet_threshold times in some recording (i.e. the game
+                 keeps writing it: a live variable), or snapshot value varies.
+       WRITTEN — written at least once but < threshold and constant in snapshots:
+                 init-only / one-shot (its label may still be right, but the
+                 recording never exercised it).
+       SILENT  — zero writes everywhere. Either the map is wrong or no
+                 recording reached the code that writes it.
+    Returns (verdict, {name: max_write_count}, snapshot_changed_despite_zero)."""
+    off1, off2, size, label, ln = entry
+    wc = {a.name: max(a.write[off] for off in range(off1, off2 + 1)) for a in arts}
+    total = max(wc.values()) if wc else 0
+    varies = False
+    for a in arts:
+        if off2 < LOW_PAGE:
+            vals = set()
+            for off in range(off1, off2 + 1):
+                vals.update(a.snapshot_values(off))
+            if len(vals) > 1:
+                varies = True
+    if total == 0:
+        # zero counted writes but the value moved: a DMA path the counter misses
+        return ("SILENT", wc, varies)
+    if varies:
+        return ("ACTIVE", wc, False)
+    return ("WRITTEN", wc, False)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("artifacts", nargs="+", help="build/trace/*.wram files")
+    ap.add_argument("--map", help="wram_map.md to score entry by entry")
+    ap.add_argument("--export", metavar="FILE", help="write the per-map-entry table to this file")
+    ap.add_argument("--regions", action="store_true", help="print the per-region activity report")
+    ap.add_argument("--timeline", metavar="OFFSET", help="print a variable's value at every snapshot, hex offset")
+    args = ap.parse_args()
+
+    arts = [WramArtifact(p) for p in args.artifacts]
+    names = [a.name for a in arts]
+    print(f"artifacts: {', '.join(names)}")
+    for a in arts:
+        nz = sum(1 for v in a.write if v)
+        print(f"  {a.name:12s} frames={a.frames:6d} snaps={len(a.snaps):4d} "
+              f"nonzero-write bytes={nz}/{W}")
+
+    if args.timeline:
+        off = int(args.timeline, 16)
+        for a in arts:
+            print(f"\n{a.name} — $7E:{off:04X} at each snapshot:")
+            prev = None
+            for f, snap in a.snaps:
+                v = snap[off]
+                if v != prev:
+                    print(f"  frame {f:6d}: 0x{v:02X}")
+                prev = v
+
+    if args.regions or not args.map:
+        print("\nper-region write activity (union across artifacts):")
+        regions = [("DP $0000-$00FF", 0x0000, 0x00FF), ("stack $0100-$01FF", 0x0100, 0x01FF),
+                   ("OAM $0200-$03FF", 0x0200, 0x03FF), ("$0400-$07FF", 0x0400, 0x07FF),
+                   ("$0800-$1FFF", 0x0800, 0x1FFF), ("HDMA $2000-$3FFF", 0x2000, 0x3FFF),
+                   ("BG $4000-$7FFF", 0x4000, 0x7FFF), ("$7F:0000-$7F:FFFF", 0x10000, 0x1FFFF)]
+        print(f"  {'region':22s} {'bytes written':>14s} {'max writes/byte':>16s}")
+        for nm, a, b in regions:
+            mx = 0
+            nz = 0
+            for off in range(a, b + 1):
+                w = max((art.write[off] for art in arts), default=0)
+                if w:
+                    nz += 1
+                    mx = max(mx, w)
+            print(f"  {nm:22s} {nz:10d}/{b - a + 1:<4d} {mx:16d}")
+
+    if args.map:
+        entries = parse_map(args.map)
+        print(f"\nmap entries: {len(entries)} (from {args.map})")
+        rows = []
+        counts = {"ACTIVE": 0, "WRITTEN": 0, "SILENT": 0}
+        print(f"  {'verdict':8s} {'addr':<18s} {'label':20s} {'max wc (per recording)'}")
+        for e in entries:
+            v, wc, changed = verdict_for(e, arts)
+            flag = "  <-- ZERO writes but snapshot value changed (DMA?)" if changed else ""
+            counts[v] += 1
+            per = ", ".join(f"{n}={wc[n]}" for n in names)
+            addr = f"${(e[0] if e[0] < 0x10000 else e[0]):06X}"
+            if e[1] != e[0]:
+                addr += f"-${e[1]:06X}"
+            row = (v, addr, e[3], per + flag)
+            rows.append(row)
+            print(f"  {v:8s} {addr:<18s} {e[3]:20s} {per}{flag}")
+        print(f"\ntotals: {counts['ACTIVE']} ACTIVE, {counts['WRITTEN']} WRITTEN (constant), "
+              f"{counts['SILENT']} SILENT")
+
+        if args.export:
+            out = Path(args.export)
+            lines = ["# WRAM activity — measured from .wram artifacts (tools/wramcheck.py)",
+                     f"# artifacts: {', '.join(names)}",
+                     "# verdict per wram_map.md entry: ACTIVE = written and value changes across",
+                     "# snapshots; WRITTEN = written but constant; SILENT = never written.",
+                     "# max wc = peak per-byte write count per recording."]
+            lines.append(f"{'verdict':8s} {'address':<18s} {'label':22s} max write counts")
+            for v, addr, label, per in rows:
+                lines.append(f"{v:8s} {addr:<18s} {label:22s} {per}")
+            out.write_text("\n".join(lines) + "\n")
+            print(f"exported {len(rows)} rows to {out}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

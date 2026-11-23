@@ -12,6 +12,15 @@ local N = tonumber(os.getenv("TG_FRAMES") or "12000")
 local OUT = os.getenv("TG_OUT") or "build/trace/twoplayer.cdl"
 local out_path = string.match(OUT, "%.cdl$") and OUT or (OUT .. ".cdl")
 local png_path = string.gsub(out_path, "%.cdl$", ".cdl.png")
+-- Optional WRAM sampler; no-ops when TG_WRAM is unset (see wram.lua header).
+local wram = (function()
+  local dir = os.getenv("TG_TRACE_DIR")
+  if not dir then return { on_frame = function() end, on_end = function() end } end
+  local ok, m = pcall(dofile, dir .. "/wram.lua")
+  if ok and type(m) == "table" then return m end
+  print("[2p] wram.lua failed to load: " .. tostring(m))
+  return { on_frame = function() end, on_end = function() end }
+end)()
 local f = 0
 
 emu.addEventCallback(function()
@@ -52,6 +61,7 @@ end, emu.eventType.inputPolled)
 
 emu.addEventCallback(function()
   f = f + 1
+  wram.on_frame(f)
   if f == N - 1 then
     local h = io.open(png_path, "wb")
     if h then
@@ -60,6 +70,7 @@ emu.addEventCallback(function()
     end
   end
   if f == N then
+    wram.on_end(f)
     local cdl = emu.getCdlData(emu.memType.snesPrgRom)
     local parts = {}
     for i = 0, #cdl do parts[#parts+1] = string.char(cdl[i]) end

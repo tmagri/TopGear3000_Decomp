@@ -185,19 +185,25 @@ executed, with the M/X widths it had there. That is ground truth in one
 direction: executed bytes the map calls data are certainly wrong; map code
 that was not executed is merely untested.
 
+Recordings are **bit-reproducible**: `record.sh` passes
+`--Snes.RamPowerOnState=AllZeros` because Mesen's default is to randomize
+power-on RAM, and this game reads uninitialized WRAM during init and branches
+on it — without the flag, every recording is a different run and
+`make recomp-check` flaps between builds.
+
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| call graph only (`--baseline`) | 75.2% of 76,878 | 1 | 1 |
-| executed entry points only (`--no-widths`) | 96.9% of 76,878 | 0 | 0 |
-| entry points + traced widths | 100% of 76,878 | 0 | 0 |
-| leave one bank's trace input out (`make trace-honest`) | **76.6%** of 76,878 | 0 | 0 |
+| call graph only (`--baseline`) | 75.2% of 78,370 | 1 | 1 |
+| executed entry points only (`--no-widths`) | 96.9% of 78,370 | 0 | 0 |
+| entry points + traced widths | 100% of 78,370 | 0 | 0 |
+| leave one bank's trace input out (`make trace-honest`) | **76.6%** of 78,370 | 0 | 0 |
 
 **Quote the 76.6%, not the 100%.** Both 100% figures are in-sample and
 circular in the same way: executed bytes are inserted into the map before any
 checker counts misses, so the map built from a trace covers that trace by
 construction. `make trace-honest` rebuilds the whole map eight times, each
 time withholding one bank's seeds *and* widths, and scores that bank — 91.3%
-for `$00`, 64.9% `$01`, 92.3% `$02`, 73.9% `$03`, 68.1% `$05`, 29.4% `$06`,
+for `$00`, 64.2% `$01`, 91.7% `$02`, 75.3% `$03`, 68.2% `$05`, 29.4% `$06`,
 52.7% `$0A`, 100% `$04` (160 executed bytes). That is what this method can do
 on gameplay nobody recorded, and it is the number to compare with `--baseline`
 (75.2%) when deciding whether another recording is worth making. The shipped-
@@ -240,7 +246,7 @@ finishes by scoring **the source the build contains** — every committed slice,
 parsed from its `; $ADDR: byte ...` comments — against the trace:
 
 ```
-total: 76,878/76,878 = 100.0% of executed bytes are code in the shipped source;
+total: 78,370/78,370 = 100.0% of executed bytes are code in the shipped source;
        0 instruction(s) contain bytes the trace never fetched as code
 ```
 
@@ -256,11 +262,50 @@ data flag is used only to *reject* a decode, never to make one.
 `make trace-check` prints this per bank. Inputs from the logs:
 
 * `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
-  executed, with their traced widths (2,573 of them).
-* `data/trace_widths.txt` — the M/X widths of **all 76,878 executed bytes**,
-  run-length encoded (1,019 lines).
+  executed, with their traced widths (2,603 of them).
+* `data/trace_widths.txt` — the M/X widths of **all 78,370 executed bytes**,
+  run-length encoded (1,006 lines).
 * `data/trace_data.txt` — the runs of bytes Mesen flagged as data and never as
   code. Used only to reject decodes, never to create them.
+
+### Ground truth: WRAM sampling
+
+The same recordings also capture what the game actually writes to work RAM.
+`tools/trace/wram.lua` (loaded by every recording script when `TG_WRAM` is set)
+dumps, at end of run, Mesen 2's per-byte **access counters** for all 128 KB —
+write count, read count, last-write clock — plus a snapshot of
+`$7E:0000-$7E:07FF` every 30 frames and a final full-WRAM value dump, into
+`build/trace/<name>.wram`. Sampling is essentially free: a 16,000-frame race
+took 53 s with it on vs 54 s off.
+
+```
+python3 tools/wramcheck.py data/trace_wram/*.wram.gz --map docs/memory_map/wram_map.md
+```
+
+scores every row of `docs/memory_map/wram_map.md` against the recordings
+(ACTIVE / WRITTEN / SILENT, with per-recording write counts and snapshot value
+ranges), and exports the evidence table to `data/wram_activity.txt`. The
+committed artifacts are `data/trace_wram/<name>.wram.gz` (~420 KB each); the
+raw `build/trace/*.wram` are untracked, like the `.cdl` logs.
+
+Two Mesen 2 quirks the sampler works around, both worth knowing:
+
+* `emu.getAccessCounters` reads its arguments **swapped** in the current
+  macOS build (`(memoryType, counterType)`, the opposite of the published
+  source). The sampler probes both orders at startup and records the winning
+  order in the artifact header, so a fixed future build fails loudly instead
+  of silently.
+* `emu.read` on `snesWorkRam` takes the **offset within the 128 KB**, not the
+  CPU address — `read(0x7E0020, ...)` reads past the end and always returns 0.
+
+First measured results: all 25 mapped rows are written in all four
+recordings (0 SILENT); two rows were **wrong and are now corrected** —
+`$7E:0020/22` are the joypad strobe's raw shift accumulators, not player
+latches (`JOY3_HELD`/`JOY4_HELD` were misidentifications), and `$7E:003E` is a
+per-frame phase step within the current scene handler, not a top-level scene
+index (it stays 0 across the twoplayer recording's scene changes while the
+`$F1E3` dispatch keeps cycling it every frame during a race). See
+`docs/memory_map/wram_map.md` for the per-row evidence.
 
 Three mechanisms consume them, and each exists because the one before it left
 a proven error behind:

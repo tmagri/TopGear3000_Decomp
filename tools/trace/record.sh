@@ -10,10 +10,17 @@ mkdir -p $OUT
 # Mesen's .NET single-instance pipe breaks on long $TMPDIR paths (>104 chars)
 export TMPDIR=/tmp/
 run() {
-  TG_FRAMES=$2 TG_SEQ="$3" TG_OUT=$OUT/$1.cdl "$MESEN" --testRunner --doNotSaveSettings \
+  # RamPowerOnState=AllZeros: Mesen's default (Random) makes every recording a
+  # different run - the game reads uninitialized WRAM during init and branches
+  # on it. AllZeros is bit-reproducible; without it, re-recorded traces do not
+  # reproduce and make recomp-check flap between builds.
+  TG_FRAMES=$2 TG_SEQ="$3" TG_OUT=$OUT/$1.cdl \
+  TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/$1.wram TG_WRAM_NAME=$1 TG_SNAP=30 \
+    "$MESEN" --testRunner --doNotSaveSettings --Snes.RamPowerOnState=AllZeros \
     --Snes.Port1.Type=SnesController --Debug.ScriptWindow.AllowIoOsAccess=true \
     --Debug.ScriptWindow.ScriptTimeout=100 $ROOT/tools/trace/cdl.lua $ROOT/baserom/baserom.sfc >/dev/null 2>&1
   echo "recorded $OUT/$1.cdl"
+  if [ -f $OUT/$1.wram ]; then echo "  + $1.wram"; fi
 }
 # attract: never touches a button
 run attract 20000 "none:1"
@@ -21,17 +28,21 @@ run attract 20000 "none:1"
 S="start:120,down:40,start:120"; for i in {1..40}; do S="$S,start:150"; done
 run menus_race 14000 "$S"
 # race: cdl.lua's schedule cannot hold a throttle, so this one has its own script
-TG_FRAMES=16000 TG_OUT=$OUT/race.cdl "$MESEN" --testRunner --doNotSaveSettings \
+TG_FRAMES=16000 TG_OUT=$OUT/race.cdl \
+TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/race.wram TG_WRAM_NAME=race TG_SNAP=30 \
+  "$MESEN" --testRunner --doNotSaveSettings --Snes.RamPowerOnState=AllZeros \
   --Snes.Port1.Type=SnesController --Debug.ScriptWindow.AllowIoOsAccess=true \
   --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/race.lua \
   $ROOT/baserom/baserom.sfc >/dev/null 2>&1
-echo "recorded $OUT/race.cdl"
+echo "recorded $OUT/race.cdl"; [ -f $OUT/race.wram ] && echo "  + race.wram"
 # twoplayer: 2-player VS-mode race (the VS-mode setup menu and its race code
 # live in bank $0A $A500-$AE83, which the attract/menu/championship recordings
 # never execute; 2-player projection in bank $03)
-TG_FRAMES=12000 TG_OUT=$OUT/twoplayer.cdl "$MESEN" --testRunner --doNotSaveSettings \
+TG_FRAMES=12000 TG_OUT=$OUT/twoplayer.cdl \
+TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/twoplayer.wram TG_WRAM_NAME=twoplayer TG_SNAP=30 \
+  "$MESEN" --testRunner --doNotSaveSettings --Snes.RamPowerOnState=AllZeros \
   --Snes.Port1.Type=SnesController --Snes.Port2.Type=SnesController \
   --Debug.ScriptWindow.AllowIoOsAccess=true \
   --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/twoplayer.lua \
   $ROOT/baserom/baserom.sfc >/dev/null 2>&1
-echo "recorded $OUT/twoplayer.cdl"
+echo "recorded $OUT/twoplayer.cdl"; [ -f $OUT/twoplayer.wram ] && echo "  + twoplayer.wram"
