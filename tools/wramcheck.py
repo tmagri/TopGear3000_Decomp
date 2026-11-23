@@ -82,9 +82,18 @@ class WramArtifact:
 # ── map parsing ────────────────────────────────────────────────────
 # Rows look like: | `$7E:000C` | 2B | `JOY1_HELD` | ... |
 # or with a range: | `$7E:00E8`–`$00FF` | 24B | `MATH_SCRATCH` | ... |
-ROW_RE = re.compile(r"^\|\s*`\$([0-9A-Fa-f]{2}):([0-9A-Fa-f]{4})`(?:[–—-]+\s*`\$)?"
-                    r"(?:([0-9A-Fa-f]{2}):)?([0-9A-Fa-f]{4})?\s*`?\s*\|\s*(\d+)\s*B\s*\|"
+# Compound sizes (2+2B, 3×2B) and strikethrough rows (~~`$7E:0020`~~) are
+# accepted too; the size field is the row's total byte span.
+ROW_RE = re.compile(r"^\|\s*~{0,2}\s*`\$([0-9A-Fa-f]{2}):([0-9A-Fa-f]{4})`~{0,2}\s*"
+                    r"(?:[–—-]+\s*~{0,2}\s*`\$?(?:[0-9A-Fa-f]{2}:)?([0-9A-Fa-f]{4})`~{0,2}\s*)?"
+                    r"\|\s*([0-9+×x]+)\s*B\s*\|"
                     r"\s*([^|]+?)\s*\|")
+
+
+def parse_size(size):
+    """'2+2B' -> 4, '3×2B' -> 6, '24B' -> 24, '512B' -> 512."""
+    return sum(int(p) for p in re.split(r"[+×x]", size))
+
 
 def parse_map(path):
     """Yield (start_off, end_off, size, label, line_no) for each variable row."""
@@ -93,19 +102,20 @@ def parse_map(path):
         m = ROW_RE.match(line)
         if not m:
             continue
-        bank1, addr1, bank2, addr2, size, label = m.groups()
+        bank1, addr1, addr2, size, label = m.groups()
         bank1 = int(bank1, 16)
         off1 = int(addr1, 16)
         if bank1 == 0x7F:
             off1 += 0x10000
         if addr2:
-            off2 = int(addr2, 16) + (0x10000 if (int(bank2, 16) if bank2 else bank1) == 0x7F else 0)
             # `$00FF` in a range means the same bank as the start address
-            if off2 < off1 & 0xFFFF and bank1 == 0x7E and not bank2:
+            off2 = int(addr2, 16) + (0x10000 if bank1 == 0x7F else 0)
+            if off2 < off1 & 0xFFFF and bank1 == 0x7E:
                 off2 |= off1 & 0x10000
         else:
-            off2 = off1 + int(size) - 1
-        entries.append((off1, off2, int(size), label.strip().strip("`"), ln))
+            off2 = off1 + parse_size(size) - 1
+        entries.append((off1, off2, parse_size(size),
+                        re.sub(r"[`~]", "", label).strip(), ln))
     return entries
 
 
@@ -117,24 +127,35 @@ def verdict_for(entry, arts, quiet_threshold=10):
                  recording never exercised it).
        SILENT  — zero writes everywhere. Either the map is wrong or no
                  recording reached the code that writes it.
-    Returns (verdict, {name: max_write_count}, snapshot_changed_despite_zero)."""
+    Returns (verdict, {name: max_write_count}, transitions, lo, hi) where
+    transitions = max per-byte count of snapshot-to-snapshot value changes,
+    lo/hi = the observed per-byte value range across all snapshots (or, for
+    entries above the snapshotted low page, across the final-WRAM dumps)."""
     off1, off2, size, label, ln = entry
     wc = {a.name: max(a.write[off] for off in range(off1, off2 + 1)) for a in arts}
     total = max(wc.values()) if wc else 0
-    varies = False
-    for a in arts:
-        if off2 < LOW_PAGE:
-            vals = set()
+    trans, lo, hi = 0, 0x100, -1
+    snap_end = min(off2, LOW_PAGE - 1)
+    if off1 <= snap_end:  # at least one byte covered by 30-frame snapshots
+        for a in arts:
+            for off in range(off1, snap_end + 1):
+                vals = a.snapshot_values(off)
+                if not vals:
+                    continue
+                lo, hi = min(lo, min(vals)), max(hi, max(vals))
+                t = sum(1 for i in range(1, len(vals)) if vals[i] != vals[i - 1])
+                trans = max(trans, t)
+    if hi < 0:  # no snapshot coverage: fall back to each recording's final WRAM
+        for a in arts:
             for off in range(off1, off2 + 1):
-                vals.update(a.snapshot_values(off))
-            if len(vals) > 1:
-                varies = True
+                lo, hi = min(lo, a.values[off]), max(hi, a.values[off])
+    varies = trans > 0
     if total == 0:
         # zero counted writes but the value moved: a DMA path the counter misses
-        return ("SILENT", wc, varies)
-    if varies:
-        return ("ACTIVE", wc, False)
-    return ("WRITTEN", wc, False)
+        return ("SILENT", wc, trans, lo, hi)
+    if varies or total >= quiet_threshold:
+        return ("ACTIVE", wc, trans, lo, hi)
+    return ("WRITTEN", wc, trans, lo, hi)
 
 
 def main():
@@ -187,19 +208,20 @@ def main():
         print(f"\nmap entries: {len(entries)} (from {args.map})")
         rows = []
         counts = {"ACTIVE": 0, "WRITTEN": 0, "SILENT": 0}
-        print(f"  {'verdict':8s} {'addr':<18s} {'label':20s} {'max wc (per recording)'}")
+        print(f"  {'verdict':8s} {'addr':<18s} {'label':20s} {'chg':>5s} {'range':9s} {'max wc (per recording)'}")
         for e in entries:
-            v, wc, changed = verdict_for(e, arts)
-            flag = "  <-- ZERO writes but snapshot value changed (DMA?)" if changed else ""
+            v, wc, chg, lo, hi = verdict_for(e, arts)
+            flag = "  <-- ZERO writes but snapshot value changed (DMA?)" if (v == "SILENT" and chg) else ""
             counts[v] += 1
             per = ", ".join(f"{n}={wc[n]}" for n in names)
-            addr = f"${(e[0] if e[0] < 0x10000 else e[0]):06X}"
+            addr = f"${e[0]:06X}"
             if e[1] != e[0]:
                 addr += f"-${e[1]:06X}"
-            row = (v, addr, e[3], per + flag)
+            rng = f"{lo:02X}-{hi:02X}" if hi >= 0 else "?"
+            row = (v, addr, e[3], chg, rng, per + flag)
             rows.append(row)
-            print(f"  {v:8s} {addr:<18s} {e[3]:20s} {per}{flag}")
-        print(f"\ntotals: {counts['ACTIVE']} ACTIVE, {counts['WRITTEN']} WRITTEN (constant), "
+            print(f"  {v:8s} {addr:<18s} {e[3]:20s} {chg:5d} {rng:9s} {per}{flag}")
+        print(f"\ntotals: {counts['ACTIVE']} ACTIVE, {counts['WRITTEN']} (constant), "
               f"{counts['SILENT']} SILENT")
 
         if args.export:
@@ -207,11 +229,12 @@ def main():
             lines = ["# WRAM activity — measured from .wram artifacts (tools/wramcheck.py)",
                      f"# artifacts: {', '.join(names)}",
                      "# verdict per wram_map.md entry: ACTIVE = written and value changes across",
-                     "# snapshots; WRITTEN = written but constant; SILENT = never written.",
+                     "# snapshots (or written >=10x); WRITTEN = written but constant; SILENT = never written.",
+                     "# chg = snapshot-to-snapshot value changes; range = per-byte value range;",
                      "# max wc = peak per-byte write count per recording."]
-            lines.append(f"{'verdict':8s} {'address':<18s} {'label':22s} max write counts")
-            for v, addr, label, per in rows:
-                lines.append(f"{v:8s} {addr:<18s} {label:22s} {per}")
+            lines.append(f"{'verdict':8s} {'address':<18s} {'label':22s} {'chg':>5s} {'range':9s} max write counts")
+            for v, addr, label, chg, rng, per in rows:
+                lines.append(f"{v:8s} {addr:<18s} {label:22s} {chg:5d} {rng:9s} {per}")
             out.write_text("\n".join(lines) + "\n")
             print(f"exported {len(rows)} rows to {out}")
 
