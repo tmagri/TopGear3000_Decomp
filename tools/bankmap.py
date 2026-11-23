@@ -53,35 +53,10 @@ MAX_ITER = 12
 
 INDIRECT_MODES = {"ind", "indx", "indl"}
 
-
-def bounded_table(data, table):
-    """Entries of a JMP/JSR (abs,X) table, cut where the table must end.
-
-    R.table_entries() reads words until one leaves $8000-$FFFF, which walks
-    straight on into the code after the table. Bank $00's table at $9EEA reads
-    17 words; the 17th, $93B9, is the handler's own bytes at $9F0C (`B9 93` is
-    `CPL #$0393`). Two cuts that follow from the layout, not from a guess:
-
-      * a table cannot extend into code it points at, so it ends at the lowest
-        entry above the table start: for $9EEA that is $9F0A, giving
-        ($9F0A - $9EEA) / 2 = 16 entries and dropping $93B9;
-      * an entry pointing back into the table read so far is a byte pair of
-        the next handler, not a pointer.
-
-    The bound is a bound, not a proof: the five repeated $9F3C entries inside
-    the 16 survive it and are accepted only because $9F3C is real code.
-    `table_bytes_as_code()` checks that no table byte ends up inside an
-    instruction, and reports 0 for the shipped map.
-    """
-    entries = R.table_entries(data, table)
-    above = [e for e in entries if e > table]
-    limit = (min(above) - table) // 2 if above else len(entries)
-    out = []
-    for e in entries[:limit]:
-        if table <= e < table + 2 * (len(out) + 1):
-            break
-        out.append(e)
-    return out
+# bounded_table() lives in recomp.py (next to table_entries, which it wraps) so
+# the region recompiler's auto-seed filter applies the same cut; its docstring
+# there documents the two layout rules.
+bounded_table = R.bounded_table
 
 
 class Bank:

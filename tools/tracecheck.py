@@ -125,31 +125,43 @@ def shipped_decode(paths):
     """
     insns = {}
     data = set()
+    raws = {}   # instruction start -> raw bytes (opcode + operands)
     for path in paths:
         for line in Path(path).read_text().splitlines():
             m = BYTE_COMMENT.search(line)
             if not m:
                 continue
             addr = int(m.group(1), 16)
-            nbytes = len(m.group(2).split())
+            bytes_ = m.group(2).split()
+            nbytes = len(bytes_)
             body = line.split(";")[0].strip()
             if body.startswith(("db", "incbin")):
                 data.update(range(addr, addr + nbytes))
             elif CODE_LINE.match(line):
                 insns[addr] = (nbytes, body.split()[0])
+                raws[addr] = [int(b, 16) for b in bytes_]
                 data.difference_update(range(addr, addr + nbytes))
-    return insns, data
+    return insns, data, raws
 
 
-def check_shipped(paths, cdl, show_bad=10):
+def check_shipped(paths, cdl, rom, show_bad=10):
     """Score the committed source against the trace.
 
-    Two independent measurements:
+    Three independent measurements:
       coverage   — executed bytes the source treats as code. An executed byte
                    emitted as `db` is a decode the CPU proved wrong.
       suspect    — instructions containing a byte the trace flagged as data and
                    never as code. No executed instruction can contain it, so
                    such an instruction is false code (or a wrong boundary).
+      table      — dispatch-table bytes inside instructions. A JMP/JSR
+                   (abs,X) operand in the shipped source names a table;
+                   bounded_table() cuts it where it must end, and no byte of
+                   that span may be inside an instruction. This is the one
+                   check that needs no trace: the $9EEA defect (five $9F3C
+                   entry words decoded as three bogus instructions, the real
+                   handler at $9F0A mis-split) lived in bytes no recording
+                   ever fetched, so coverage, suspect and split were all
+                   blind to it.
     """
     by_bank = {}
     for path in paths:
@@ -157,11 +169,12 @@ def check_shipped(paths, cdl, show_bad=10):
         if m:
             by_bank.setdefault(int(m.group(1), 16), []).append(path)
 
-    print("bank  executed  source-covers  missed  false-code insns  split  width")
-    tot = cov = suspect_total = split_total = width_total = 0
+    print("bank  executed  source-covers  missed  false-code insns  split  width  table-bytes")
+    tot = cov = suspect_total = split_total = width_total = table_total = 0
     examples = []
+    table_examples = []
     for bank, files in sorted(by_bank.items()):
-        insns, _data = shipped_decode(files)
+        insns, _data, raws = shipped_decode(files)
         own = set()
         for addr, (n, _m) in insns.items():
             own.update(range(addr, addr + n))
@@ -184,25 +197,47 @@ def check_shipped(paths, cdl, show_bad=10):
         # shipped source has no width info, so count 0 here and let check_bank
         # handle it. The split check below is the source-measured part.
         width_bad = []
+        # dispatch tables named by the source's own JMP/JSR (abs,X) operands
+        # (opcodes $7C/$FC): bounded_table() gives the span, and no byte of it
+        # may be inside an instruction.
+        data = R.bank_view(rom, bank)
+        table_bad = 0
+        tables_named = sorted({raw[1] | (raw[2] << 8) for raw in raws.values()
+                               if len(raw) == 3 and raw[0] in (0x7C, 0xFC)
+                               and 0x8000 <= (raw[1] | (raw[2] << 8)) < 0x10000})
+        for t in tables_named:
+            entries = R.bounded_table(data, t)
+            span = set(range(t, t + 2 * len(entries)))
+            hit = len(span & own)
+            if hit:
+                table_bad += hit
+                table_examples.append((bank, t, hit))
         tot += len(executed)
         cov += len(covered)
         suspect_total += len(bad)
         split_total += len(split)
         width_total += len(width_bad)
+        table_total += table_bad
         examples += bad[:show_bad]
         print(f"${bank:02X}  {len(executed):8,}  {len(covered):8,} "
               f"({100 * len(covered) / len(executed):5.1f}%)  "
               f"{len(executed) - len(covered):6,}  {len(bad):5,}  "
-              f"{len(split):4,}  {len(width_bad):4,}")
+              f"{len(split):4,}  {len(width_bad):4,}  {table_bad:5,}")
     print(f"total: {cov:,}/{tot:,} = {100 * cov / tot:.1f}% of executed bytes are "
           f"code in the shipped source; {suspect_total} instruction(s) contain "
           f"bytes the trace never fetched as code; {split_total} split; "
-          f"{width_total} width disagreement")
+          f"{width_total} width disagreement; {table_total} dispatch-table "
+          f"bytes inside instructions")
     if examples:
         print("first instructions containing bytes the trace saw only as data:")
         for addr, mnem, n in examples[:show_bad]:
             print(f"  ${addr:04X} {mnem} ({n} B)")
-    return 0 if cov == tot and not suspect_total and not split_total and not width_total else 1
+    if table_examples:
+        print("first dispatch tables with bytes inside instructions:")
+        for bank, t, hit in table_examples[:show_bad]:
+            print(f"  ${bank:02X}:{t:04X} ({hit} B)")
+    return 0 if cov == tot and not suspect_total and not split_total \
+        and not width_total and not table_total else 1
 
 
 def export_seeds(cdl, path, sources):
@@ -359,7 +394,7 @@ def main(argv=None):
     if args.shipped:
         paths = sorted(ROOT.glob("src/asm/bank*/bank??_code.asm")) + \
                 sorted(ROOT.glob("src/asm/bank00/*.asm"))
-        return check_shipped(paths, cdl)
+        return check_shipped(paths, cdl, rom)
     if args.leave_one_out:
         return leave_one_out(cdl, rom)
     if args.export:

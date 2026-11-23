@@ -247,17 +247,23 @@ parsed from its `; $ADDR: byte ...` comments — against the trace:
 
 ```
 total: 78,370/78,370 = 100.0% of executed bytes are code in the shipped source;
-       0 instruction(s) contain bytes the trace never fetched as code
+       0 instruction(s) contain bytes the trace never fetched as code; 0 split;
+       0 width disagreement; 0 dispatch-table bytes inside instructions
 ```
 
-Two independent things are checked there. An executed byte emitted as `db` is
-a decode the CPU proved wrong. And an instruction containing a byte Mesen
+Three independent measurements run there. An executed byte emitted as `db` is
+a decode the CPU proved wrong. An instruction containing a byte Mesen
 flagged as data and never as code cannot have been executed as that
-instruction: it is either false code or a wrong boundary. The second test found
+instruction: it is either false code or a wrong boundary. That test found
 `$00:$F224 SBC ($60)` sitting inside the dispatch table at `$F1E3`, and 34
-instructions like it across the ROM; they are now emitted as data. Absence of
-execution is weak evidence — a recording only covers one playthrough — so the
-data flag is used only to *reject* a decode, never to make one.
+instructions like it across the ROM; they are now emitted as data. The third
+needs no trace at all: every `JMP/JSR ($nnnn,X)` operand in the shipped
+source names a dispatch table, `bounded_table()` cuts it where it must end,
+and no byte of that span may fall inside an instruction — the `$00:9EEA`
+defect described below lived in bytes no recording ever fetched, so every
+trace-based check was blind to it. Absence of execution is weak evidence — a
+recording only covers one playthrough — so the data flag is used only to
+*reject* a decode, never to make one.
 
 `make trace-check` prints this per bank. Inputs from the logs:
 
@@ -336,11 +342,12 @@ It also caught a real decode in bank `$06`: `$E1BA-$E1E5` was emitted as
 `db` data until the 2-player run executed it as the HDMA scroll-curve loader
 it is.
 
-Dispatch tables are never decoded as code. `call_targets()` skips the
-operand of `JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer
-lives), and `bounded_table()` ends a table at the lowest entry that points
-above it. Before this, table bytes were decoded as instructions too —
-**334 bytes ROM-wide**. That number is reproducible from the repo:
+Dispatch tables are never decoded as code — in the whole-bank map *and* in the
+shipped source, measured separately. `call_targets()` skips the operand of
+`JMP (abs)` / `JMP (abs,X)` / `JML [abs]` (it is where the pointer lives),
+and `bounded_table()` ends a table at the lowest entry that points above it.
+Before this, table bytes were decoded as instructions too — **334 bytes
+ROM-wide**. That number is reproducible from the repo:
 
 ```bash
 mkdir -p _oldcheck
@@ -366,6 +373,25 @@ the `$00:9EEA` table read 17 words, the 17th of which, `$93B9`, is not an
 entry — it is the handler's own bytes at $9F0C (`B9 93` = `CPL #$0393`).
 Seeding from it descended 262 instructions (582 bytes, spanning
 `$93B9-$9AC7`) of code that no recording ever executes.
+
+The region recompiler (`tools/recomp.py`, which emits bank `$00`) had the
+same disease by a different route, and it took a review round to see it:
+`--auto-seeds` accepted phantom `JMP $9F00` byte patterns that were really
+operands of other instructions (`ADC #$004C` at `$B5BB` contains `4C 00 9F`;
+five sites target the `$9EEA` table), seeding the middle of the table. The
+descent decoded its five `$9F3C` default-entry words (`$9F00-$9F09`) as
+three bogus instructions writing to unmapped long addresses and mis-split
+the real handler at `$9F0A` — invisible to every trace-based gate, because
+no recording ever executed those bytes. Fixed at both ends: `bounded_table()`
+now lives in recomp.py and is shared with bankmap, the auto-seed filter drops
+any candidate inside a discovered table's span and offers the table's entries
+through the same trial gate instead, and `tracecheck.py --shipped` gained a
+table-bytes column that measures the shipped source itself — it printed
+**10** for the defective `engine.asm` and prints **0** now (`make
+recomp-check` gates it). The regenerated slice turns `$9F00-$9F09` back
+into `db` and decodes the real handlers: `$9F0A`'s `LDA $0393,Y : INC : RTS`
+and the other entries of the `$9EEA`, `$B6BC`, `$C5D5`/`$C636` and `$EDDB`
+tables, byte-exact.
 
 `make eval` scores the map against bank `$00`'s committed reference decode,
 and the numbers are reproducible from the repo:

@@ -532,6 +532,35 @@ def table_entries(data, addr, limit=256):
     return out
 
 
+def bounded_table(data, table):
+    """Entries of a JMP/JSR (abs,X) table, cut where the table must end.
+
+    table_entries() reads words until one leaves $8000-$FFFF, which walks
+    straight on into the code after the table. Bank $00's table at $9EEA reads
+    17 words; the 17th, $93B9, is the handler's own bytes at $9F0C (`B9 93`
+    read as a word). Two cuts that follow from the layout, not a guess:
+
+      * a table cannot extend into code it points at, so it ends at the
+        lowest entry above the table start: for $9EEA that is $9F0A, giving
+        ($9F0A - $9EEA) / 2 = 16 entries and dropping $93B9;
+      * an entry pointing back into the table read so far is a byte pair of
+        the next handler, not a pointer.
+
+    The bound is a bound, not a proof: the five repeated $9F3C entries inside
+    the 16 survive it and are accepted only because $9F3C is real code.
+    (Shared with bankmap.py, and by the auto-seed filter in main().)
+    """
+    entries = table_entries(data, table)
+    above = [e for e in entries if e > table]
+    limit = (min(above) - table) // 2 if above else len(entries)
+    out = []
+    for e in entries[:limit]:
+        if table <= e < table + 2 * (len(out) + 1):
+            break
+        out.append(e)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # verification
 # ---------------------------------------------------------------------------
@@ -733,7 +762,9 @@ def main(argv=None):
                     help="entry point ADDR[:m/x]; repeatable, order matters")
     ap.add_argument("--auto-seeds", action="store_true",
                     help="add every call site that targets the region, skipping "
-                         "any whose descent would overlap decoded code")
+                         "any whose descent would overlap decoded code or that "
+                         "lands inside a dispatch table (whose entries are "
+                         "offered instead)")
     ap.add_argument("--scan", action="store_true", help="print call-site hints")
     ap.add_argument("--out", help="write the emitted source here")
     ap.add_argument("--print", dest="print_src", action="store_true",
@@ -790,8 +821,35 @@ def main(argv=None):
         progress = True
         while progress:
             progress = False
+            # Dispatch tables the descent has met: a JMP/JSR (abs,X) operand is
+            # where the pointer words live, so no byte of a table can start an
+            # instruction, and the table's entries are the real code targets.
+            # A scan candidate can be a phantom -- the operand of
+            # `ADC #$004C` contains `4C 00 9F`, which reads as `JMP $9F00`
+            # and used to seed the middle of the $9EEA table, decoding its
+            # five $9F3C entry words as three bogus instructions and
+            # mis-splitting the real handler at $9F0A. Candidates inside a
+            # table span are dropped; the entries are offered instead,
+            # through the same overlap/suspect trial gate as every other
+            # candidate.
+            spans = []
+            for site, mn, tbl in region.indirect:
+                if isinstance(tbl, int) and not any(s[0] == tbl for s in spans):
+                    entries = bounded_table(data, tbl)
+                    if entries:
+                        spans.append((tbl, entries))
+            for tbl, entries in sorted(spans):
+                for e in entries:
+                    if e in region.code or e in region._own or \
+                            any(c[0] == e for c in pending) or \
+                            any(s[0] == e for s in seeds):
+                        continue
+                    pending.append((e, 16, 16))
             for candidate in list(pending):
                 tgt = candidate[0]
+                if any(tbl <= tgt < tbl + 2 * len(es) for tbl, es in spans):
+                    pending.remove(candidate)
+                    continue
                 if tgt in region.code or tgt in region._own:
                     pending.remove(candidate)
                     continue
@@ -810,6 +868,7 @@ def main(argv=None):
                 region.code, region._own, region._root = trial.code, trial._own, trial._root
                 region.labels |= trial.labels
                 region.conflicts += trial.conflicts
+                region.indirect.extend(trial.indirect)
                 for key, sites in trial.ext.items():
                     region.ext.setdefault(key, []).extend(sites)
                 seeds.append(candidate)
