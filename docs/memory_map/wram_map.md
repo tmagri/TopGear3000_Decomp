@@ -31,8 +31,12 @@ Low page mirror: `$00:$0000`–`$1FFF` maps to `$7E:0000`–`$7E:1FFF`.
 
 ## Direct Page / Zero-Page ($7E:0000–$7E:00FF)
 
-The game sets Direct Page `D = $0000` during engine execution (TCD at
-`engine.asm:9408` etc.). Joypad and per-frame engine state live here.
+The joypad and per-frame engine state at `$000C`–`$00FF` is reached with
+Direct Page = 0. `D` is not globally fixed: `init.asm:37` (`$00:8033`) sets
+`D = $0100` at boot, and some routines set it to `$0100` themselves
+(`engine.asm:4094`, `$00:BAEC`). The joypad chain runs after `bank03_code.asm:121`
+(`$03:8632`: `LDA #$0000 : TCD`), so the `$0C`–`$FF` references there are direct-page
+relative to page 0 — which is what the snapshot data measures.
 
 | Address | Size | Name / Role | Measured |
 |---|---|---|---|
@@ -90,7 +94,7 @@ The game sets Direct Page `D = $0000` during engine execution (TCD at
 > from `$7F`, not a mirror of it (the only WRAM mirroring is the low 8 KB
 > into banks `$00–$3F`/`$80–$BF`; the game addresses this range directly,
 > e.g. `LDA $7EFA3C,X` in `subroutines.asm`, and copies bank-to-bank with
-> `MVN $7E,$7F` in `bank02_code.asm`, which would be meaningless if they
+> `MVN $7E,$7F` (`bank02_code.asm:4100`, `$02:A978`), which would be meaningless if they
 > aliased). It is live: 32,436/32,768 bytes written in at least one
 > recording, 31,536/32,768 in all four (peak 5,863), with 332 bytes no
 > recording touched. The `$7F:0000` bank is fully written (every byte

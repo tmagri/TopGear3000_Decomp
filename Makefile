@@ -20,10 +20,10 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval wram-check
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval wram-check check-cites
 
 # -------------------------------------------------------
-all: check_baserom $(OUTPUT) verify
+all: check_baserom $(OUTPUT) verify check-cites
 
 # -------------------------------------------------------
 # Verify baserom exists and has correct SHA-1
@@ -97,6 +97,12 @@ recomp-check: check_baserom
 	@echo "--- the shipped source against the execution trace"
 	@test -n "$$(ls build/trace/*.cdl 2>/dev/null)" || { echo "no trace recorded; run make trace"; exit 1; }
 	@$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --shipped
+
+# -------------------------------------------------------
+# Documentation citations: every `file.asm:line` reference in the docs must
+# point at a real decoded source line in src/asm/. Run as part of `make all`.
+check-cites:
+	@$(PYTHON) $(TOOLS_DIR)/checkcites.py
 
 # -------------------------------------------------------
 # Rebuild the whole-ROM code map and re-emit every bank slice.

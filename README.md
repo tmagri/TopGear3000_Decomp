@@ -284,6 +284,13 @@ recording only covers one playthrough — so the data flag is used only to
 * `data/trace_data.txt` — the runs of bytes Mesen flagged as data and never as
   code. Used only to reject decodes, never to create them.
 
+A doc citation is a claim too, so it is gated the same way. `make check-cites`
+(part of `make all`) scans every `file.asm:line` reference in the docs and
+requires that line to exist in the shipped source and to carry its
+`; $ADDR: bytes` comment — a citation pointing at a blank line, a header, or a
+line that no longer exists fails the build. It found the `$3E` row's stale
+`engine.asm:9352-9355` reference; the dispatch is at `9703-9706`.
+
 ### Ground truth: WRAM sampling
 
 The same recordings also capture what the game actually writes to work RAM.
