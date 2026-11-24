@@ -31,9 +31,25 @@
 
 * With M=8 the same port moves a single byte per access; the game consistently
   uses 16-bit accesses, so one `STA`/`LDA` = one word.
-* There is **no polled status register** in the ROM. Between the parameter
-  writes and the result reads the game simply executes `NOP NOP` — the
-  uPD77C25 is fast enough to answer within those cycles for the commands used.
+* **There IS a status port at `$30:C000`.** The window is split by
+  `DSP4_BOUNDARY = 0x4000` (see `tools/dsp4_ref/dsp4_compat.h`): offsets below
+  `$4000` are the data register, offsets at or above it return a fixed `$80`.
+  So `LDA $C000` with `DB = $30` reads `$80` — bit 7 set, meaning "ready".
+
+  The ROM contains **53** `LDA $C000 : BPL` spin loops (e.g. `$02:DEDF`,
+  `$02:DF11`, `$02:DF2F`, `$01:E0A3`, `$03:D006`, `$05:A68E`). Because the status
+  byte is always `$80`, those branches are **never taken** — the loops execute
+  once and fall through. They are a *handshake that always succeeds*, not a wait.
+
+  This matters for a shim: the correct behaviour is to return `$80` at
+  `$30:C000` (not to block), and an implementation that returns `$00` there
+  would spin forever at 53 sites.
+* Between the parameter writes and the result reads the game also executes
+  `NOP NOP` at most sites (140 of 1,478 write sites), so the chip is expected to
+  answer within a couple of cycles.
+  > Corrected 2026-11: an earlier revision of this document claimed there was
+  > "no polled status register in the ROM". That was wrong — it came from
+  > scanning only for `$308000` accesses, which misses `$C000` entirely.
 * The boot handshake polls the same address (`CMP.l $308000`, see §3A) and
   verifies the port returns `$FFFF` 256 times consecutively.
 

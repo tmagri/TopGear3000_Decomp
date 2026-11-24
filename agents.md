@@ -269,7 +269,8 @@ CPU Address $BB:AAAA → File Offset
 | `$00:$2100–$213F` | PPU registers (INIDISP, BGMODE, etc.) |
 | `$00:$2140–$2143` | APU (SPC700) communication ports |
 | `$00:$2180–$2183` | WRAM access registers (WMDATA/WMADD) |
-| `$30:$8000` | **DSP-4 Data Register** — word-wide I/O via long addressing (`STA.l $308000` / `LDA.l $308000`). NOT at $00:$3000 despite what many DSP-4 references claim. |
+| `$30:$8000` | **DSP-4 Data Register** — word-wide I/O (`STA.l $308000` / `LDA.l $308000`, or `STA $8000` with `DB=$30`). NOT at $00:$3000 despite what many DSP-4 references claim. |
+| `$30:$C000` | **DSP-4 Status** — reads a fixed `$80` ("ready"). 53 `LDA $C000 : BPL` handshake loops in the ROM never branch because bit 7 is always set. A shim must return `$80` here or those sites hang. |
 | `$00:$4000–$40FF` | Old-style joystick (not used directly) |
 | `$00:$4200–$421F` | SNES IRQ/NMI/DMA control registers |
 | `$00:$4300–$43FF` | DMA channel registers |
