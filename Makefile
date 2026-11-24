@@ -184,15 +184,24 @@ dsp4-prove:
 		echo "no correlation artifact; run tools/trace/correlate.lua first"; exit 1; }
 	@$(PYTHON) $(TOOLS_DIR)/dsp4prove.py build/dsp4io/corr.txt
 
-# Exhaustive OP00 oracle: every distinct multiply the game actually sends,
-# replayed through the HLE. 5,548 cases covering 73.7% of DSP-4 traffic.
+# Exhaustive per-opcode oracles: every distinct command the game actually sends,
+# replayed through the HLE and drained exactly as the game drains it.
+#   OP00 (multiply)  73.7% of traffic
+#   OP11 (mapping)   11.6%
+#   OP0A (polygon)    6.2%
+# Together 91.5%. The remaining opcodes are stateful/streaming and are covered by
+# the replayed vectors in dsp4-verify instead.
 dsp4-op00-oracle: build/dsp4_harness
 	@test -f build/dsp4io/cmds.txt || { echo "no cmds; run make dsp4-vectors-real"; exit 1; }
-	$(BUILD_DIR)/dsp4_harness op00 build/dsp4io/cmds.txt build/dsp4io/op00_oracle.txt
+	$(BUILD_DIR)/dsp4_harness oracle build/dsp4io/cmds.txt build/dsp4io/oracle_0000.txt 0000
+	$(BUILD_DIR)/dsp4_harness oracle build/dsp4io/cmds.txt build/dsp4io/oracle_0011.txt 0011
+	$(BUILD_DIR)/dsp4_harness oracle build/dsp4io/cmds.txt build/dsp4io/oracle_000a.txt 000a
+	@# keep the older single-op name working
+	@cp build/dsp4io/oracle_0000.txt build/dsp4io/op00_oracle.txt
 
 dsp4-verify: build/dsp4_harness
 	@test -f build/dsp4io/cmds.txt || { echo "no commands; run make dsp4-vectors-real"; exit 1; }
-	@test -f build/dsp4io/op00_oracle.txt || $(MAKE) --no-print-directory dsp4-op00-oracle
+	@test -f build/dsp4io/oracle_0000.txt || $(MAKE) --no-print-directory dsp4-op00-oracle
 	@$(PYTHON) $(TOOLS_DIR)/dsp4verify.py build/dsp4io/cmds.txt --vectors
 
 # Out-of-sample: rebuild the map without each bank's trace input and score that

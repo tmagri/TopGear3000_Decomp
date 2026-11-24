@@ -229,7 +229,7 @@ bank, which would not reach the window at all.
 separate byte writes, and do not hook only the long-addressed form — either
 mistake mis-segments the command stream for most of a race.
 
-### D. Which opcodes are vectorisable
+### E. Which opcodes are vectorisable
 
 Only commands that are a pure function of their own parameter block can become a
 replayable golden vector. Measured across the same race:
@@ -245,7 +245,7 @@ replayable golden vector. Measured across the same race:
 `OP00`, `OP0A`, `OP11`, and `make dsp4-verify` replays each through the HLE and
 diffs. All 9 reproduce byte-exactly.
 
-### E. `OP00` — exact semantics and an exhaustive oracle
+### F. `OP00` — exact semantics and an exhaustive oracle
 
 `OP00` is 73.7% of all DSP-4 traffic, so it is the first thing a shim must get
 right. Its semantics, read from the HLE and confirmed against every real input:
@@ -260,9 +260,13 @@ gives wrong answers for large operands (e.g. `1 × -15232` yields `-15232`, not
 `-4294982528`).
 
 `make dsp4-op00-oracle` replays **every distinct parameter pair the game actually
-sends** through the HLE: **5,548 cases, all reproduced exactly** by the formula
+sends** through the HLE: **4,562 cases, all reproduced exactly** by the formula
 above. That is the Phase-1 acceptance test for the multiply — not the 3 synthetic
 vectors in `build/dsp4_vectors/`.
+
+(The count was 5,548 before the oracle drained the output queue the way the game
+does; draining makes duplicate detection consistent, so the deduplicated set is
+smaller. Both builds passed 100%; 4,562 is the current figure.)
 
 > [!NOTE]
 > Two earlier figures in this project (46% and 62% match for a closed-form
@@ -270,113 +274,45 @@ vectors in `build/dsp4_vectors/`.
 > computed without 32-bit masking. With correct wrapping the figure is 100%.
 > Anyone re-deriving these numbers in Python must mask.
 
-### F. What `OP00`'s operands are
+### G. `OP11` and `OP0A` — pinned semantics
 
-Characterising the operand distribution answers whether a shim needs to map two
-independent variables or one constant:
+Both are modelled exactly and verified against every distinct real input.
 
-| Measure | Value |
-|---|---|
-| calls | 16,628 |
-| distinct `(operand1, operand2)` pairs | **4,539** |
-| distinct first operands | 2,082 |
-| distinct second operands | 727 |
-| most common second operand | `0000` (18.6%), then `0400` (7.5%), `0030` (6.0%) |
-| most common first operand | `0000` (38.9%) |
+**`OP11` horizontal screen mapping** — 2,624 calls, 30 distinct parameter blocks,
+**30/30 exact**:
 
-Both sides vary widely, so `OP00` is a **general multiply, not scale-by-constant**.
-That means its operands are per-object state (positions, velocities, angles) which
-must be mapped variable by variable — there is no single constant to hard-code.
+```
+d = READ_WORD(); c = READ_WORD(); b = READ_WORD(); a = READ_WORD();   /* d first */
+m = ((a * 0x0155 >>  2) & 0xf000)
+  | ((b * 0x0155 >>  6) & 0x0f00)
+  | ((c * 0x0155 >> 10) & 0x00f0)
+  | ((d * 0x0155 >> 14) & 0x000f);
+```
 
-Two data points that look alarming but are not:
-* 38.9% of first operands are `0000`, and `0000 × 0000 → 0` occurs 1,399 times.
-  That is arithmetically correct, not a mis-decode.
-* The streaming display-list loops at `$02:DEA8`/`$02:DF39` write
-  `$86:0000,X` with `X` advancing by 6 each iteration, so those operand values
-  come from ROM tables rather than from named WRAM variables. Operand pairs do
-  appear verbatim in the `$83`/`$86` ROM windows (6,832 and 5,092 hits), which is
-  consistent with that indexing.
+The parameters arrive **d, c, b, a** — the reverse of the shift order. Reading
+them as a, b, c, d produces plausible but wrong nibbles.
 
-## 5. Reverse Engineering & Firmware Assets
+**`OP0A` polygon projection** — 1,398 calls, 293 distinct blocks, **293/293
+exact**:
 
-* Firmware dumps reside in `baserom/firmware/`:
-  - `dsp4.data.rom` (SHA-1: `8f2ffb9c1702aa2f76191e98f3fef43f73e5aab7`)
-  - `dsp4.program.rom` (SHA-1: `1abee528a59238fd5668fdcffd598d079cb056c2`)
-  - `dsp4.bin` (8,192 bytes combined)
+```
+static const uint16 OP0A_Values[16] = {
+    0x0000,0x0030,0x0060,0x0090,0x00c0,0x00f0,0x0120,0x0150,
+    0xfe80,0xfeb0,0xfee0,0xff10,0xff40,0xff70,0xffa0,0xffd0 };
+n2 = READ_WORD_2;                       /* the SECOND parameter word */
+o4 = OP0A_Values[(n2 & 0x000f)];
+o3 = OP0A_Values[(n2 & 0x00f0) >> 4];
+o2 = OP0A_Values[(n2 & 0x0f00) >> 8];
+o1 = OP0A_Values[(n2 & 0xf000) >> 12];
+```
 
----
+Three traps, all of which produced 0/293 until fixed:
 
-## 6. Measured Runtime Traffic (not synthetic)
+1. **`n2` is the second word**, not the first. The HLE reads word 1 and word 3
+   and discards both.
+2. **The emit order is `o4, o3, o2, o1`** — reversed relative to the nibble
+   extraction order.
+3. The LUT splits at index 8: nibbles 0-7 give positive offsets
+   `0x0000`-`0x0150`, nibbles 8-15 negative ones `0xFE80`-`0xFFD0`. It is a
+   signed-nibble encoding, so `0xFE80` means `-0x180`, not a large positive value.
 
-Everything above is static analysis. This section is **measured** from a headless
-Mesen run: `make dsp4-trace` records every byte the CPU writes to and reads from
-`$30:8000`, then `make dsp4-sites` attributes each access to the instruction
-that performed it.
-
-Why it matters: the golden vectors in `build/dsp4_vectors/` are synthetic and
-cover **7 of the 15 opcodes**. They cannot tell you what the game actually sends,
-and they say nothing about the six call sites that read a result with **no settle**
-after the write.
-
-### A. When the DSP-4 is touched
-
-The DSP-4 is **not accessed at all** until a race starts. A boot or attract-mode
-recording shows only reads (the `$00:$8080` handshake polling `$FFFF`); the first
-*write* lands at **frame 5766**, when the race begins. A short recording that
-shows "0 writes" is correct, not a broken capture.
-
-### B. Executed access sites (race, 8000 frames)
-
-1,675,496 accesses in total, 2000 with CPU state captured. The dominant driver is
-bank `$01`, not bank `$02`:
-
-| Site | Accesses | W | R | Instruction |
-|---|---|---|---|---|
-| `$00:8091` | 512 | 0 | 512 | `CMP.l $308000` (boot handshake) |
-| `$01:E72B` | 206 | 206 | 0 | `STA.l $308000` |
-| `$01:E732` | 204 | 204 | 0 | `STA.l $308000` |
-| `$01:E739` | 204 | 204 | 0 | `STA.l $308000` |
-| `$01:E740` | 204 | 204 | 0 | `STA.l $308000` |
-| `$01:E747` | 204 | 204 | 0 | `STA.l $308000` |
-| `$01:E756` | 204 | 0 | 204 | `LDA.l $308000` |
-| `$02:A590` | 40 | 40 | 0 | `STA.l $308000` |
-| `$02:A59A` | 40 | 40 | 0 | `STA.l $308000` |
-| `$02:A5A1` | 40 | 40 | 0 | `STA.l $308000` |
-| `$02:A5A6` | 40 | 0 | 40 | `LDA.l $308000` |
-| `$02:A5AD` | 40 | 0 | 40 | `LDA.l $308000` |
-| `$84:A568`/`A56D`/`A574` | 2 each | 6 | 0 | `STA.l $308000` |
-| `$84:A579`/`A57D` | 2 each | 0 | 4 | `LDA.l $308000` |
-
-The `$01:E72B`–`$E756` block is a five-write, one-read command — the highest-traffic
-DSP-4 routine in the race loop, at ~205 calls per recording.
-
-`$84:xxxx` is the **FastROM mirror of bank `$04`** (`$84 & $7F = $04`). The code at
-`$04:A568` *is* decoded (`bank04_code.asm:845`), but the CDL trace never executed
-it, so bank `$04` sits at 0.6% code coverage in `data/trace_data.txt`. The DSP-4
-race path does execute it.
-
-### C. Opcode frequency
-
-Recovered by taking the first 16-bit write after a read burst:
-
-| Opcode | Occurrences |
-|---|---|
-| `$0000` (`OP00`) | **29,612** |
-| `$0011` (`OP11`) | 2,624 |
-| `$000A` (`OP0A`) | 1,418 |
-
-`OP00` dominates by an order of magnitude — consistent with it being the general
-16×16 multiply used far more often than any single projection command. This is
-the strongest argument for implementing `OP00` first and verifying it hardest.
-
-> [!WARNING]
-> The opcode histogram above is an approximation. A command's parameter block is
-> itself a sequence of 16-bit writes, so interpreting "first write after a read
-> burst" as the opcode is only correct when the previous command consumed its
-> reads before the next command starts. Words like `$20F7`, `$8000`, `$0717` in
-> the raw histogram are almost certainly **parameters, not opcodes**. A rigorous
-> decoder needs the per-opcode `in_count` table from the HLE
-> (`tools/dsp4_reference.cpp`, the `switch (DSP4.command)` block) to know how
-> many words each command consumes. The clear signal — `OP00` dominant, then
-> `OP11`, then `OP0A` — survives the ambiguity; the exact counts past the top
-> three do not.

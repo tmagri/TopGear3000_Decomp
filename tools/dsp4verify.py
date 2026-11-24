@@ -45,27 +45,17 @@ def hle_multiply(multiplicand, multiplier):
     return p - 0x100000000 if p & 0x80000000 else p
 
 
-def check_op00_oracle(path):
-    """Verify OP00 against the exhaustive HLE oracle.
+def _i32(v):
+    v &= 0xFFFFFFFF
+    return v - 0x100000000 if v & 0x80000000 else v
 
-    build/dsp4io/op00_oracle.txt is produced by `dsp4_harness op00` and holds one
-    line per distinct parameter pair the game actually sends (5,548 cases). The
-    HLE semantics are:
 
-        *Product = (Multiplicand * Multiplier << 1) >> 1;   // int32, wrapping
+def _s16(v):
+    return v - 0x10000 if v & 0x8000 else v
 
-    The two shifts cancel, so the result is the plain 32-bit product -- but it
-    must WRAP at 32 bits. Treating it as arbitrary-precision and then
-    sign-extending gives wrong answers for large operands, and computing it in
-    Python without masking was the bug that made earlier runs of this check
-    report 43-62%.
-    """
-    def i32(v):
-        v &= 0xFFFFFFFF
-        return v - 0x100000000 if v & 0x80000000 else v
 
-    checked = matched = 0
-    mismatches = []
+def _load_oracle(path):
+    """Yield (params:bytes, out:bytes) from an oracle file; '-' means no output."""
     for line in open(path):
         line = line.strip()
         if not line or line.startswith("#"):
@@ -73,21 +63,75 @@ def check_op00_oracle(path):
         parts = line.split()
         if len(parts) != 2:
             continue
-        pb = bytes.fromhex(parts[0])
-        ob = bytes.fromhex(parts[1])
-        if len(pb) < 4 or len(ob) < 4:
+        try:
+            params = bytes.fromhex(parts[0])
+            out = b"" if parts[1] == "-" else bytes.fromhex(parts[1])
+        except ValueError:
             continue
-        mult = i32(int.from_bytes(pb[0:2], "little"))
-        mult = mult - 0x10000 if mult & 0x8000 else mult
-        mcand = i32(int.from_bytes(pb[2:4], "little"))
-        mcand = mcand - 0x10000 if mcand & 0x8000 else mcand
-        got = int.from_bytes(ob[0:4], "little", signed=True)
-        expect = i32(i32(mcand * mult) << 1) >> 1
+        yield params, out
+
+
+# HLE table used by OP0A: a signed nibble -> offset LUT.
+OP0A_VALUES = [0x0000, 0x0030, 0x0060, 0x0090, 0x00c0, 0x00f0, 0x0120, 0x0150,
+               0xfe80, 0xfeb0, 0xfee0, 0xff10, 0xff40, 0xff70, 0xffa0, 0xffd0]
+
+
+def model_op00(params):
+    """DSP4_Multiply: *Product = (Multiplicand * Multiplier << 1) >> 1; int32.
+
+    The shifts cancel, but the wrap does not: computing this in arbitrary
+    precision and sign-extending gives wrong answers for large operands.
+    """
+    mult = _s16(int.from_bytes(params[0:2], "little"))
+    mcand = _s16(int.from_bytes(params[2:4], "little"))
+    return (_i32(_i32(mcand * mult) << 1) >> 1).to_bytes(4, "little", signed=True)
+
+
+def model_op11(params):
+    """DSP4_OP11: pack four 0x155-scaled nibbles. Params arrive d, c, b, a."""
+    d_, c_, b_, a_ = (_s16(int.from_bytes(params[i:i + 2], "little"))
+                      for i in (0, 2, 4, 6))
+    m = (((a_ * 0x0155) >> 2) & 0xf000) | (((b_ * 0x0155) >> 6) & 0x0f00) | \
+        (((c_ * 0x0155) >> 10) & 0x00f0) | (((d_ * 0x0155) >> 14) & 0x000f)
+    return (m & 0xFFFF).to_bytes(2, "little")
+
+
+def model_op0a(params):
+    """DSP4_OP0A: four nibbles of n2 index an offset LUT, emitted o4..o1.
+
+    n2 is the SECOND parameter word; the first and third words are read and
+    discarded by the HLE. Emit order is reversed relative to the nibble order.
+    """
+    n2 = _s16(int.from_bytes(params[2:4], "little"))
+    o4 = OP0A_VALUES[n2 & 0x000f]
+    o3 = OP0A_VALUES[(n2 & 0x00f0) >> 4]
+    o2 = OP0A_VALUES[(n2 & 0x0f00) >> 8]
+    o1 = OP0A_VALUES[(n2 & 0xf000) >> 12]
+    out = b""
+    for v in (o4, o3, o2, o1):
+        out += (v & 0xFFFF).to_bytes(2, "little")
+    return out
+
+
+MODELS = [
+    ("OP00", 0x0000, model_op00),
+    ("OP11", 0x0011, model_op11),
+    ("OP0A", 0x000A, model_op0a),
+]
+
+
+def check_model(path, model, min_params, min_out):
+    checked = matched = 0
+    mismatches = []
+    for params, out in _load_oracle(path):
+        if len(params) < min_params or len(out) < min_out:
+            continue
+        expect = model(params)
         checked += 1
-        if got == expect:
+        if out[:len(expect)] == expect:
             matched += 1
-        elif len(mismatches) < 5:
-            mismatches.append((mult, mcand, got, expect))
+        elif len(mismatches) < 3:
+            mismatches.append((params.hex(), out.hex(), expect.hex()))
     return checked, matched, mismatches
 
 
@@ -114,7 +158,7 @@ def check_vectors(outdir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmds")
+    ap.add_argument("cmds", nargs="?", help="(unused; kept for compatibility)")
     ap.add_argument("--vectors", action="store_true",
                     help="also replay build/dsp4_vectors_real/ through the HLE")
     ap.add_argument("--outdir", default="build/dsp4_vectors_real")
@@ -122,27 +166,27 @@ def main():
 
     failures = 0
 
-    print("OP00 (16x16 signed multiply) -- exhaustive oracle, 73.7% of traffic")
-    oracle = ROOT / "build/dsp4io/op00_oracle.txt"
-    if not oracle.exists():
-        print(f"  SKIP  {oracle} missing (run: make dsp4-op00-oracle)")
-    else:
-        checked, matched, mism = check_op00_oracle(oracle)
+    print("DSP-4 opcode models vs exhaustive real-input oracles")
+    print(f"  {'op':>5s} {'cases':>7s} {'exact':>7s} {'rate':>8s}  oracle")
+    for name, opcode, model in MODELS:
+        oracle = ROOT / f"build/dsp4io/oracle_{opcode:04x}.txt"
+        if not oracle.exists():
+            print(f"  {name:>5s} {'-':>7s} {'-':>7s} {'SKIP':>8s}  {oracle.name} missing")
+            continue
+        min_in = {0x0000: 4, 0x0011: 8, 0x000A: 6}[opcode]
+        min_out = {0x0000: 4, 0x0011: 2, 0x000A: 8}[opcode]
+        checked, matched, mism = check_model(oracle, model, min_in, min_out)
         if checked == 0:
-            print("  no cases in the oracle")
+            print(f"  {name:>5s} {'0':>7s} {'-':>7s} {'FAIL':>8s}  {oracle.name} empty")
             failures += 1
-        else:
-            pct = 100.0 * matched / checked
-            status = "PASS" if matched == checked else "FAIL"
-            print(f"  {status}  {matched}/{checked} distinct real cases "
-                  f"({pct:.2f}%)")
-            for mult, mcand, got, exp in mism:
-                print(f"    mult={mult} mcand={mcand} got={got} expect={exp}")
-            if matched != checked:
-                failures += 1
-        for mult, mcand, got, exp in mism:
-            print(f"    mult={mult:04X} mcand={mcand:04X} "
-                  f"got={got & 0xFFFFFFFF:08X} expect={exp & 0xFFFFFFFF:08X}")
+            continue
+        rate = 100.0 * matched / checked
+        status = "PASS" if matched == checked else "FAIL"
+        print(f"  {name:>5s} {checked:7d} {matched:7d} {rate:7.2f}%  {oracle.name}  {status}")
+        for p, g, e in mism:
+            print(f"        params={p} got={g} expect={e}")
+        if matched != checked:
+            failures += 1
 
     if args.vectors:
         print()

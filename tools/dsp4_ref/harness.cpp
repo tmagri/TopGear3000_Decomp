@@ -330,71 +330,74 @@ static int run_trace (const char *trace_path, const char *out_path)
 	return 0;
 }
 
-/* ---------------------- OP00 oracle mode ---------------------- */
+/* ---------------------- per-opcode oracle mode ---------------------- */
 
-/* Replay every OP00 (4-in / 4-out multiply) command from a decoded trace through
- * the HLE and emit one line per case:
+/* Replay every distinct command of one opcode from a decoded trace through the
+ * HLE, and emit:
  *
  *     <params-hex> <output-hex>
  *
- * That is a complete, exhaustive oracle for the 74%-of-traffic opcode, covering
- * all 4,539 distinct parameter pairs the game actually sends — not 3 synthetic
- * cases. A Phase-1 shim passes when every line reproduces byte for byte.
+ * Output is obtained by draining the queue exactly as the game does (read until
+ * DSP4.out_count is 0), so the oracle stays correct for commands whose byte
+ * counts are dynamic (the projection loops emit through loop variables).
  *
- * Input is build/dsp4io/cmds.txt (see `dsp4_harness trace`).
+ * This is what Phase 1 verifies against: exhaustive real inputs, not synthetic
+ * cases. OP00 alone is 73.7% of DSP-4 traffic.
+ *
+ * Input: build/dsp4io/cmds.txt  (C <frame> <opcode> <params> | <outs>)
+ * Usage: dsp4_harness oracle <cmds.txt> <out.txt> <opcode-hex>
  */
-static int op00_oracle (const char *cmds_path, const char *out_path)
+static int opcode_oracle (const char *cmds_path, const char *out_path,
+                          unsigned int want_op)
 {
 	FILE *f = fopen(cmds_path, "r");
 	if (!f) { fprintf(stderr, "cannot open %s\n", cmds_path); return 1; }
 	FILE *o = fopen(out_path, "w");
 	if (!o) { fprintf(stderr, "cannot open %s\n", out_path); return 1; }
 
-	char line[4096];
-	unsigned long long cases = 0;
-	char seen[1 << 16][9];
-	memset(seen, 0, sizeof(seen));   /* dedupe on the 4 parameter bytes */
+	/* Dedupe on the full parameter block. A simple open hash is enough: the
+	 * block set is thousands, not millions. */
+	#define BUCKETS 65536
+	static char *seen[BUCKETS];
+	static size_t seen_len[BUCKETS];
+	memset(seen, 0, sizeof(seen));
+
+	char line[8192];
+	unsigned long long cases = 0, skipped = 0;
 
 	while (fgets(line, sizeof(line), f))
 	{
 		unsigned long frame;
 		unsigned int  op;
-		char          params[4096], outs[4096];
-		params[0] = outs[0] = '\0';
-		/* C <frame> <opcode> <params> | <outs> */
+		char          params[4096];
 		char *bar = strchr(line, '|');
 		if (!bar) continue;
 		if (sscanf(line, "C %lx %x %4095s", &frame, &op, params) != 3) continue;
-		if (op != 0x0000) continue;
+		if (op != want_op) continue;
 		if (!strcmp(params, "-")) continue;
+
 		size_t plen = strlen(params);
-		if (plen != 8) continue;            /* exactly 2 words */
+		if (plen & 1) { skipped++; continue; }
 
-		unsigned int key = 0;
-		for (int i = 0; i < 8; i += 2)
-		{
-			unsigned int byte;
-			char tmp[3] = { params[i], params[i+1], 0 };
-			sscanf(tmp, "%x", &byte);
-			key = (key << 8) | byte;
+		unsigned int h = 5381;
+		for (size_t i = 0; i < plen; i++) h = h * 33 + (unsigned char) params[i];
+		h &= (BUCKETS - 1);
+		if (seen[h] && seen_len[h] == plen && !memcmp(seen[h], params, plen)) {
+			skipped++;
+			continue;
 		}
-		uint16_t k16 = (uint16_t)((key >> 16) ^ key);
-		if (seen[k16][0] && !memcmp(seen[k16], params, 8)) continue;
+		if (!seen[h]) { seen[h] = (char *) malloc(plen + 1); seen_len[h] = plen; }
+		else if (seen_len[h] < plen) {
+			seen[h] = (char *) realloc(seen[h], plen + 1); seen_len[h] = plen;
+		}
+		memcpy(seen[h], params, plen);
+		seen[h][plen] = 0;
 
-		/* Replay this command through the HLE. */
+		/* Replay: opcode bytes, then parameters, then drain the queue. */
 		dsp4_reset();
-		for (int i = 0; i < 8; i += 2)
-		{
-			unsigned int b;
-			char tmp[3] = { params[i], params[i+1], 0 };
-			sscanf(tmp, "%x", &b);
-			dsp4_write((uint8) b);
-		}
-		/* First two writes are the opcode. */
-		dsp4_reset();
-		dsp4_write(0x00);
-		dsp4_write(0x00);
-		for (int i = 0; i < 8; i += 2)
+		dsp4_write((uint8)(want_op & 0xFF));
+		dsp4_write((uint8)((want_op >> 8) & 0xFF));
+		for (size_t i = 0; i + 1 < plen; i += 2)
 		{
 			unsigned int b;
 			char tmp[3] = { params[i], params[i+1], 0 };
@@ -402,19 +405,27 @@ static int op00_oracle (const char *cmds_path, const char *out_path)
 			dsp4_write((uint8) b);
 		}
 
-		char outhex[9];
-		for (int i = 0; i < 4; i++)
-			sprintf(outhex + i * 2, "%02X", dsp4_read());
+		char outhex[1024];
+		int  outn = 0;
+		outhex[0] = '\0';
+		if (DSP4.out_count)
+		{
+			do {
+				unsigned int b = dsp4_read();
+				sprintf(outhex + outn * 2, "%02X", b);
+				if (++outn >= 500) break;
+			} while (DSP4.out_count);
+		}
+		if (outn == 0) strcpy(outhex, "-");
 
-		memcpy(seen[k16], params, 8);
-		seen[k16][8] = 1;
 		fprintf(o, "%s %s\n", params, outhex);
 		cases++;
 	}
 
 	fclose(f);
 	fclose(o);
-	printf("op00 oracle: %llu distinct cases -> %s\n", cases, out_path);
+	printf("oracle $%04X: %llu distinct cases (skipped %llu dup/invalid) -> %s\n",
+	       want_op, cases, skipped, out_path);
 	return 0;
 }
 
@@ -430,13 +441,17 @@ int main (int argc, char **argv)
 		return run_trace(argv[2], argv[3]);
 
 	if (argc == 4 && !strcmp(argv[1], "op00"))
-		return op00_oracle(argv[2], argv[3]);
+		return opcode_oracle(argv[2], argv[3], 0x0000);
+
+	if (argc == 5 && !strcmp(argv[1], "oracle"))
+		return opcode_oracle(argv[2], argv[3], (unsigned int) strtoul(argv[4], NULL, 16));
 
 	fprintf(stderr,
 		"usage: %s gen <outdir>\n"
 		"       %s run <script.dsp4script> <output.bin>\n"
 		"       %s trace <trace.txt> <ops.txt|->\n"
-		"       %s op00 <cmds.txt> <oracle.txt>\n",
-		argv[0], argv[0], argv[0], argv[0]);
+		"       %s op00 <cmds.txt> <oracle.txt>\n"
+		"       %s oracle <cmds.txt> <oracle.txt> <opcode-hex>\n",
+		argv[0], argv[0], argv[0], argv[0], argv[0]);
 	return 1;
 }
