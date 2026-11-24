@@ -385,6 +385,32 @@ For each identified function boundary:
 
 ---
 
+## Simple Trace Runner CLI (For All Agents & Models)
+
+A single-command trace runner CLI is available at [`tools/trace/run_trace.py`](tools/trace/run_trace.py). It abstracts Mesen 2 execution, environment setup, and CDL log parsing so any agent (including lightweight or local models) can record execution traces without needing to configure emulator flags manually.
+
+### Basic Usage
+
+```bash
+# Check current CDL code execution coverage
+python3 tools/trace/run_trace.py --coverage
+
+# List available recording modes
+python3 tools/trace/run_trace.py --list
+
+# Run a specific recording mode (e.g. single race or 2-player split screen)
+python3 tools/trace/run_trace.py --mode race
+python3 tools/trace/run_trace.py --mode twoplayer
+
+# Run all standard recordings (attract, menus, race, shop, twoplayer)
+python3 tools/trace/run_trace.py --mode standard
+
+# Run the full championship autopilot (multi-race end-to-end playthrough)
+python3 tools/trace/run_trace.py --mode championship
+```
+
+---
+
 ## Local Model Configuration
 
 ### Ollama (recommended for local)

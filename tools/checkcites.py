@@ -28,6 +28,8 @@ ROOT = Path(__file__).parent.parent
 DOCS = [
     "docs/memory_map/wram_map.md",
     "docs/memory_map/lorom_map.md",
+    "docs/game_systems/bonus_systems.md",
+    "docs/hardware/dsp4.md",
     "README.md",
     "docs/SETUP.md",
     "agents.md",

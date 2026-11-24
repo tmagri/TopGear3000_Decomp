@@ -89,6 +89,10 @@ TopGear3000/
 │       └── requirements.txt
 ├── docs/
 │   ├── SETUP.md            ← How to get baserom + build toolchain
+│   ├── game_systems/
+│   │   ├── password_system.md ← Password encoding, checksum & cheat codes
+│   │   ├── bonus_credits.md ← Bonus credits calculation reference
+│   │   └── bonus_systems.md ← Prize/qualification/hidden-award tables & pickup list
 │   ├── hardware/
 │   │   ├── dsp4.md         ← DSP-4 chip reference
 │   │   └── snes_cpu.md     ← 65816 quick reference

@@ -58,3 +58,17 @@ TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/twoplayer.wram TG_WRAM_NAME=twoplaye
   --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/twoplayer.lua \
   $ROOT/baserom/baserom.sfc >/dev/null 2>&1
 echo "recorded $OUT/twoplayer.cdl"; [ -f $OUT/twoplayer.wram ] && echo "  + twoplayer.wram"
+# championship: full championship playthrough (multiple races + shop visits).
+# This is the longest recording — exercises multiple planetary tracks, their
+# unique DSP-4 projection variants (turnoffs, elevation), and repeated shop
+# visits. Run only by `make trace-full` (not `make trace`) to keep the
+# standard set fast.
+if [ "${TG_CHAMPIONSHIP:-0}" = "1" ]; then
+  TG_FRAMES=22000 TG_OUT=$OUT/championship.cdl \
+  TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/championship.wram TG_WRAM_NAME=championship TG_SNAP=60 \
+    "$MESEN" --testRunner --doNotSaveSettings --Snes.RamPowerOnState=AllZeros \
+    --Snes.Port1.Type=SnesController --Debug.ScriptWindow.AllowIoOsAccess=true \
+    --Debug.ScriptWindow.ScriptTimeout=600 $ROOT/tools/trace/championship.lua \
+    $ROOT/baserom/baserom.sfc >/dev/null 2>&1
+  echo "recorded $OUT/championship.cdl"; [ -f $OUT/championship.wram ] && echo "  + championship.wram"
+fi

@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval wram-check check-cites
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -114,18 +114,41 @@ codemap: check_baserom
 
 # -------------------------------------------------------
 # Ground truth from a real emulator run (Mesen 2, headless).
-#   make trace        record build/trace/*.cdl and refresh data/trace_seeds.txt
-#   make trace-check  how much executed code the map covers, and where it is wrong
-#   make wram-check   record, then score docs/memory_map/wram_map.md against WRAM writes
 trace: check_baserom
 	$(TOOLS_DIR)/trace/record.sh
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export data/trace_seeds.txt
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export-widths data/trace_widths.txt
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export-data data/trace_data.txt
+
+# Full trace: standard recordings + the long championship playthrough.
+# Championship exercises multiple planetary tracks, shop visits between races,
+# and maximal DSP-4 path variant coverage.
+trace-full: trace
+	TG_CHAMPIONSHIP=1 $(TOOLS_DIR)/trace/record.sh
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export data/trace_seeds.txt
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export-widths data/trace_widths.txt
+	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export-data data/trace_data.txt
 
 trace-check: check_baserom
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl
 	@echo "--- the source that ships"
 	@$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --shipped
+
+# DSP-4 I/O ground truth: the real command/result byte stream a Phase-1 shim
+# must reproduce, and the access sites it flows through.
+#   make dsp4-trace  record build/dsp4io/<mode>.txt for each mode
+#   make dsp4-sites  print the executed access sites + opcode histogram
+# Unlike `make trace` (which records CODE coverage), this records DATA traffic:
+# every byte the CPU writes to and reads from $30:8000. The vectors in
+# build/dsp4_vectors/ are synthetic and cover 7 of 15 opcodes; this is the
+# actual mixed stream, including the six sites that read with no settle.
+dsp4-trace: check_baserom
+	$(TOOLS_DIR)/trace/record_dsp4.sh
+	@$(PYTHON) $(TOOLS_DIR)/dsp4sites.py build/dsp4io/race.txt --top 15
+
+dsp4-sites: check_baserom
+	@test -f build/dsp4io/race.txt || { echo "no artifact; run make dsp4-trace"; exit 1; }
+	@$(PYTHON) $(TOOLS_DIR)/dsp4sites.py build/dsp4io/race.txt
 
 # Out-of-sample: rebuild the map without each bank's trace input and score that
 # bank. This is the figure to quote; the in-sample 100% is guaranteed by
@@ -137,13 +160,9 @@ trace-honest: check_baserom
 # folder and score every wram_map.md row against them. Only the four recordings
 # record.sh produces are scored; leftovers from earlier experiments (build/trace
 # also holds a `smoke` run) are deliberately not pulled in.
-wram-check: trace
+wram-check:
 	@mkdir -p data/trace_wram
-	@for n in attract menus_race race shop twoplayer; do \
-		test -f build/trace/$$n.wram || { echo "missing build/trace/$$n.wram; run make trace"; exit 1; }; \
-		gzip -9 -c build/trace/$$n.wram > data/trace_wram/$$n.wram.gz; \
-	done
-	@$(PYTHON) $(TOOLS_DIR)/wramcheck.py data/trace_wram/attract.wram.gz data/trace_wram/menus_race.wram.gz data/trace_wram/race.wram.gz data/trace_wram/shop.wram.gz data/trace_wram/twoplayer.wram.gz --map docs/memory_map/wram_map.md --export data/wram_activity.txt --regions
+	@$(PYTHON) $(TOOLS_DIR)/wramcheck.py data/trace_wram/attract.wram.gz data/trace_wram/menus_race.wram.gz data/trace_wram/race.wram.gz data/trace_wram/shop.wram.gz data/trace_wram/twoplayer.wram.gz data/trace_wram/championship.wram.gz --map docs/memory_map/wram_map.md --export data/wram_activity.txt --regions
 
 # Score the map against bank $00's independently-written reference decode.
 # Disagreement is a lead, not a verdict: one of the two decodes is wrong there,

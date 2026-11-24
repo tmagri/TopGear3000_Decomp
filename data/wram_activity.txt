@@ -1,39 +1,43 @@
 # WRAM activity — measured from .wram artifacts (tools/wramcheck.py)
-# artifacts: attract, menus_race, race, shop, twoplayer
+# artifacts: attract, championship, menus_race, race, shop, twoplayer
 # verdict per wram_map.md entry: ACTIVE = written and value changes across
 # snapshots (or written >=10x); WRITTEN = written but constant; SILENT = never written.
 # chg = snapshot-to-snapshot value changes; range = per-byte value range;
 # max wc = peak per-byte write count per recording.
 verdict  address            label                    chg range     max write counts
-ACTIVE   $00000C-$00000D    JOY1_HELD                194 00-82     attract=39900, menus_race=27899, race=31899, shop=59898, twoplayer=23897
-ACTIVE   $00000E-$00000F    JOY1_TRIG                201 00-82     attract=56351, menus_race=45404, race=51680, shop=108133, twoplayer=19639
-ACTIVE   $000010-$000011    JOY2_HELD                  1 00-01     attract=39900, menus_race=27899, race=31899, shop=59898, twoplayer=11950
-ACTIVE   $000012-$000013    JOY2_TRIG                  2 00-3F     attract=76293, menus_race=59348, race=67622, shop=137905, twoplayer=16709
-ACTIVE   $000014-$000017    JOY3 multitap latches ($14 held, $16 trig)     3 00-3F     attract=76062, menus_race=56794, race=67393, shop=137676, twoplayer=28347
-ACTIVE   $000018-$00001F    JOY4/JOY5 multitap latches ($18/$1A P4, $1C/$1E P5)     3 00-3F     attract=76062, menus_race=56794, race=67393, shop=137676, twoplayer=28347
-ACTIVE   $000020-$000021    SERIAL_SHIFT_ACC           1 00-FF     attract=359052, menus_race=251051, race=287051, shop=539050, twoplayer=215049
-ACTIVE   $000022-$000023    SERIAL_SHIFT_ACC2          1 00-01     attract=359052, menus_race=251051, race=287051, shop=539050, twoplayer=215049
-ACTIVE   $00003E-$00003F    PHASE_STEP                24 00-0C     attract=2732, menus_race=305, race=680, shop=674, twoplayer=2930
-ACTIVE   $000040-$000041    STATE_FRAME               20 00-0C     attract=23, menus_race=82, race=680, shop=674, twoplayer=1399
-ACTIVE   $000024-$000025    GLOBAL_TICK              999 00-FF     attract=19953, menus_race=13952, race=15952, shop=29951, twoplayer=11950
-ACTIVE   $0003DC-$0003DD    MODE_FLAGS                 9 00-20     attract=26, menus_race=20, race=20, shop=14, twoplayer=7
-ACTIVE   $000042-$000043    MENU_ANIM                 12 00-A6     attract=5075, menus_race=299, race=997, shop=993, twoplayer=2928
-ACTIVE   $000048-$000049    MENU_SLOT                 48 00-E1     attract=5251, menus_race=327, race=1092, shop=1088, twoplayer=2733
-ACTIVE   $00004A-$00004B    MENU_SELECT              138 00-AF     attract=2724, menus_race=299, race=674, shop=670, twoplayer=2766
-ACTIVE   $000076-$000077    UI_FLAGS                   7 00-5D     attract=6, menus_race=18, race=671, shop=670, twoplayer=3
-ACTIVE   $000082-$000087    BG1_SCROLL_X/Y, BG2_SCROLL    18 00-22     attract=2275, menus_race=5, race=307, shop=306, twoplayer=3
-ACTIVE   $00008C-$00008D    FRAME_COUNTER             12 00-22     attract=2275, menus_race=5, race=307, shop=306, twoplayer=3
-ACTIVE   $000094-$000095    CURSOR_INDEX               4 00-22     attract=6, menus_race=5, race=306, shop=305, twoplayer=3
-ACTIVE   $0000E8-$0000FF    MATH_SCRATCH             115 00-FF     attract=13136, menus_race=1488, race=6142, shop=6128, twoplayer=10601
-ACTIVE   $000100-$0001FF    65816 CPU stack          945 00-FF     attract=1138786, menus_race=808000, race=1136957, shop=1814724, twoplayer=1396980
-ACTIVE   $000144-$000145    Text/UI draw cursor       31 00-FE     attract=153099, menus_race=92127, race=136808, shop=908195, twoplayer=4565
-ACTIVE   $000196-$000197    Sound driver command buffer parameter    61 00-FF     attract=73, menus_race=225, race=716, shop=699, twoplayer=8799
-ACTIVE   $000198-$000199    APU communication queue write pointer    21 00-FA     attract=34, menus_race=28, race=28, shop=22, twoplayer=18
-ACTIVE   $00019A-$00019B    APU communication queue status flag    34 00-C0     attract=579, menus_race=482, race=482, shop=385, twoplayer=298
-ACTIVE   $000200-$0003FF    PPU OAM buffer (DMA'd to $2104)   257 00-FF     attract=26123, menus_race=25722, race=25931, shop=54129, twoplayer=32540
-ACTIVE   $00036E-$00038F    Menu option table / string dispatch offsets     1 00-59     attract=10, menus_race=8, race=8, shop=6, twoplayer=3
-ACTIVE   $000393-$0003B0    Player configuration attribute array     3 00-80     attract=10, menus_race=8, race=8, shop=6, twoplayer=3
-ACTIVE   $001FBE-$001FD2    Shop/overlay draw staging     0 00-FD     attract=84448, menus_race=55041, race=85679, shop=1005911, twoplayer=15779
+ACTIVE   $00000C-$00000D    JOY1_HELD                194 00-82     attract=39900, championship=43896, menus_race=27899, race=31899, shop=59898, twoplayer=23897
+ACTIVE   $00000E-$00000F    JOY1_TRIG                201 00-82     attract=56351, championship=86060, menus_race=45404, race=51680, shop=108133, twoplayer=19639
+ACTIVE   $000010-$000011    JOY2_HELD                  1 00-01     attract=39900, championship=43896, menus_race=27899, race=31899, shop=59898, twoplayer=11950
+ACTIVE   $000012-$000013    JOY2_TRIG                  2 00-3F     attract=76293, championship=107949, menus_race=59348, race=67622, shop=137905, twoplayer=16709
+ACTIVE   $000014-$000017    JOY3 multitap latches ($14 held, $16 trig)     3 00-3F     attract=76062, championship=107721, menus_race=56794, race=67393, shop=137676, twoplayer=28347
+ACTIVE   $000018-$00001F    JOY4/JOY5 multitap latches ($18/$1A P4, $1C/$1E P5)     3 00-3F     attract=76062, championship=107721, menus_race=56794, race=67393, shop=137676, twoplayer=28347
+ACTIVE   $000020-$000021    SERIAL_SHIFT_ACC           1 00-FF     attract=359052, championship=395048, menus_race=251051, race=287051, shop=539050, twoplayer=215049
+ACTIVE   $000022-$000023    SERIAL_SHIFT_ACC2          1 00-01     attract=359052, championship=395048, menus_race=251051, race=287051, shop=539050, twoplayer=215049
+ACTIVE   $00003E-$00003F    PHASE_STEP                24 00-0C     attract=2732, championship=2, menus_race=305, race=680, shop=674, twoplayer=2930
+ACTIVE   $000040-$000041    STATE_FRAME               20 00-0C     attract=23, championship=2, menus_race=82, race=680, shop=674, twoplayer=1399
+ACTIVE   $000024-$000025    GLOBAL_TICK              999 00-FF     attract=19953, championship=21949, menus_race=13952, race=15952, shop=29951, twoplayer=11950
+ACTIVE   $0003DC-$0003DD    MODE_FLAGS                 9 00-20     attract=26, championship=2, menus_race=20, race=20, shop=14, twoplayer=7
+ACTIVE   $000042-$000043    MENU_ANIM                 12 00-A6     attract=5075, championship=2, menus_race=299, race=997, shop=993, twoplayer=2928
+ACTIVE   $000048-$000049    MENU_SLOT                 48 00-E1     attract=5251, championship=2, menus_race=327, race=1092, shop=1088, twoplayer=2733
+ACTIVE   $00004A-$00004B    MENU_SELECT              138 00-AF     attract=2724, championship=2, menus_race=299, race=674, shop=670, twoplayer=2766
+ACTIVE   $000076-$000077    UI_FLAGS                   7 00-5D     attract=6, championship=2, menus_race=18, race=671, shop=670, twoplayer=3
+ACTIVE   $000082-$000087    BG1_SCROLL_X/Y, BG2_SCROLL    18 00-22     attract=2275, championship=2, menus_race=5, race=307, shop=306, twoplayer=3
+ACTIVE   $00008C-$00008D    FRAME_COUNTER             12 00-22     attract=2275, championship=2, menus_race=5, race=307, shop=306, twoplayer=3
+ACTIVE   $000094-$000095    CURSOR_INDEX               4 00-22     attract=6, championship=2, menus_race=5, race=306, shop=305, twoplayer=3
+ACTIVE   $0000E8-$0000FF    MATH_SCRATCH             115 00-FF     attract=13136, championship=2, menus_race=1488, race=6142, shop=6128, twoplayer=10601
+ACTIVE   $000100-$0001FF    65816 CPU stack          945 00-FF     attract=1138786, championship=1391997, menus_race=808000, race=1136957, shop=1814724, twoplayer=1396980
+ACTIVE   $000144-$000145    Text/UI draw cursor       31 00-FE     attract=153099, championship=501598, menus_race=92127, race=136808, shop=908195, twoplayer=4565
+ACTIVE   $000196-$000197    Sound driver command buffer parameter    61 00-FF     attract=73, championship=16, menus_race=225, race=716, shop=699, twoplayer=8799
+ACTIVE   $000198-$000199    APU communication queue write pointer    21 00-FA     attract=34, championship=11, menus_race=28, race=28, shop=22, twoplayer=18
+ACTIVE   $00019A-$00019B    APU communication queue status flag    34 00-C0     attract=579, championship=191, menus_race=482, race=482, shop=385, twoplayer=298
+ACTIVE   $000200-$0003FF    PPU OAM buffer (DMA'd to $2104)   257 00-FF     attract=26123, championship=43896, menus_race=25722, race=25931, shop=54129, twoplayer=32540
+ACTIVE   $00036E-$00038F    Menu option table / string dispatch offsets     1 00-59     attract=10, championship=2, menus_race=8, race=8, shop=6, twoplayer=3
+ACTIVE   $000393-$0003B0    Player configuration attribute array     3 00-80     attract=10, championship=2, menus_race=8, race=8, shop=6, twoplayer=3
+ACTIVE   $001FBE-$001FD2    Shop/overlay draw staging     0 00-FD     attract=84448, championship=1021861, menus_race=55041, race=85679, shop=1005911, twoplayer=15779
+ACTIVE   $00382C-$00386B    Vehicle World X coordinate array (2B × 32 cars)     0 00-F7     attract=15, championship=3, menus_race=76, race=677, shop=673, twoplayer=2928
+ACTIVE   $00386C-$0038AB    Vehicle World Y / elevation coordinate array (2B × 32 cars)     0 00-FF     attract=2771, championship=3, menus_race=299, race=677, shop=673, twoplayer=2929
+ACTIVE   $0038AC-$0038EB    Vehicle World Z / track progress coordinate array (2B × 32 cars)     0 00-FF     attract=15, championship=3, menus_race=76, race=677, shop=673, twoplayer=2928
+ACTIVE   $0038EC-$00392B    Vehicle heading angle and velocity scale array (2B × 32 cars)     0 00-FF     attract=2770, championship=2, menus_race=298, race=676, shop=672, twoplayer=2928
 
 # per-region write activity (bytes with writeCount > 0):
 # union = written in at least one recording; in-every = written in ALL recordings.
@@ -42,8 +46,8 @@ DP $0000-$00FF            256/256      256/256             539050
 stack $0100-$01FF         256/256      256/256            1814724
 OAM $0200-$03FF           512/512      512/512              54129
 $0400-$07FF              1024/1024    1024/1024             52408
-$0800-$1FFF              6144/6144    6144/6144           1005911
+$0800-$1FFF              6144/6144    6144/6144           1021861
 HDMA $2000-$3FFF         8192/8192    8192/8192              5523
 BG $4000-$7FFF          16384/16384  16384/16384            13199
-$7E:8000-$7E:FFFF       32436/32768  31536/32768             5863
+$7E:8000-$7E:FFFF       32436/32768  31412/32768             5863
 $7F:0000-$7F:FFFF       65536/65536  65536/65536            26081

@@ -110,3 +110,10 @@ relative to page 0 — which is what the snapshot data measures.
 > nonzero, `in-every 65536/65536`) with per-byte counts up to 12,153 — the
 > decompression workspace is used and reused. Specific boundaries between
 > geometry data and workspace remain unverified.
+
+| Address | Size | Description | Measured |
+|---|---|---|---|
+| `$7E:382C`–`$386B` | 64B | Vehicle World X coordinate array (2B × 32 cars) | **ACTIVE** — written by Bank $02 ($C22D) and $05 ($B075); read by camera ($01:E4A9). |
+| `$7E:386C`–`$38AB` | 64B | Vehicle World Y / elevation coordinate array (2B × 32 cars) | **ACTIVE** — written by Bank $02 ($C559/$CE3B) and $05 ($BA51). |
+| `$7E:38AC`–`$38EB` | 64B | Vehicle World Z / track progress coordinate array (2B × 32 cars) | **ACTIVE** — written by Bank $02 ($C884/$D42B) and $05 ($AD2D). |
+| `$7E:38EC`–`$392B` | 64B | Vehicle heading angle and velocity scale array (2B × 32 cars) | **ACTIVE** — written by Bank $03 ($D449) and $05 ($A9C8/$B65F). |
