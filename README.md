@@ -295,14 +295,23 @@ write count, read count, last-write clock — plus a snapshot of
 took 53 s with it on vs 54 s off.
 
 ```
+make wram-check        # record, then score every wram_map.md row
+```
+
+or, if the recordings are already on disk, score them directly:
+
+```
 python3 tools/wramcheck.py data/trace_wram/*.wram.gz --map docs/memory_map/wram_map.md
 ```
 
-scores every row of `docs/memory_map/wram_map.md` against the recordings
-(ACTIVE / WRITTEN / SILENT, with per-recording write counts and snapshot value
-ranges), and exports the evidence table to `data/wram_activity.txt`. The
-committed artifacts are `data/trace_wram/<name>.wram.gz` (~420 KB each); the
-raw `build/trace/*.wram` are untracked, like the `.cdl` logs.
+`make wram-check` runs `make trace`, gzips the four artifacts into
+`data/trace_wram/`, and then scores every row of `docs/memory_map/wram_map.md`
+against them (ACTIVE / WRITTEN / SILENT, with per-recording write counts and
+snapshot value ranges), exporting the evidence table to `data/wram_activity.txt`.
+Only the four recordings `record.sh` produces are scored — a leftover `smoke`
+run in `build/trace/` is deliberately excluded. The committed artifacts are
+`data/trace_wram/<name>.wram.gz` (~420 KB each); the raw `build/trace/*.wram`
+are untracked, like the `.cdl` logs.
 
 Two Mesen 2 quirks the sampler works around, both worth knowing:
 

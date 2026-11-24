@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-check trace-honest eval wram-check
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify
@@ -110,6 +110,7 @@ codemap: check_baserom
 # Ground truth from a real emulator run (Mesen 2, headless).
 #   make trace        record build/trace/*.cdl and refresh data/trace_seeds.txt
 #   make trace-check  how much executed code the map covers, and where it is wrong
+#   make wram-check   record, then score docs/memory_map/wram_map.md against WRAM writes
 trace: check_baserom
 	$(TOOLS_DIR)/trace/record.sh
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --export data/trace_seeds.txt
@@ -125,6 +126,18 @@ trace-check: check_baserom
 # construction.
 trace-honest: check_baserom
 	$(PYTHON) $(TOOLS_DIR)/tracecheck.py build/trace/*.cdl --leave-one-out
+
+# WRAM activity: gzip the raw .wram artifacts into the committed data/trace_wram/
+# folder and score every wram_map.md row against them. Only the four recordings
+# record.sh produces are scored; leftovers from earlier experiments (build/trace
+# also holds a `smoke` run) are deliberately not pulled in.
+wram-check: trace
+	@mkdir -p data/trace_wram
+	@for n in attract menus_race race twoplayer; do \
+		test -f build/trace/$$n.wram || { echo "missing build/trace/$$n.wram; run make trace"; exit 1; }; \
+		gzip -9 -c build/trace/$$n.wram > data/trace_wram/$$n.wram.gz; \
+	done
+	@$(PYTHON) $(TOOLS_DIR)/wramcheck.py data/trace_wram/attract.wram.gz data/trace_wram/menus_race.wram.gz data/trace_wram/race.wram.gz data/trace_wram/twoplayer.wram.gz --map docs/memory_map/wram_map.md --export data/wram_activity.txt --regions
 
 # Score the map against bank $00's independently-written reference decode.
 # Disagreement is a lead, not a verdict: one of the two decodes is wrong there,
