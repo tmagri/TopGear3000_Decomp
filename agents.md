@@ -281,9 +281,20 @@ CPU Address $BB:AAAA → File Offset
 
 ## DSP-4 Protocol for Agents
 
-The DSP-4 is accessed **exclusively through `$30:$8000` with long addressing**.
-With M=16, one `STA.l $308000` appends a 16-bit word to the command stream and
-one `LDA.l $308000` pops a 16-bit result word. There is no polled status
+The DSP-4 is accessed **only through the `$30:$8000` window**, in two
+instruction forms. With M=16, one store appends a 16-bit word to the command
+stream and one load pops a 16-bit result word:
+
+* `STA.l $308000` / `LDA.l $308000` — 4-byte long addressing (11,932 sampled
+  events).
+* `STA $8000` / `LDA $8000` with `DB = $30` — 3-byte absolute addressing. **This
+  is the majority form: 127,196 runtime events (89%).** Being a single 16-bit
+  store, it presents the whole word to the port atomically rather than as two
+  byte writes.
+
+Do not assume every command word arrives as two separate byte writes — a shim
+that only hooks the long form will mis-segment the stream for most of a race.
+See `docs/hardware/dsp4.md` §6D. There is no polled status
 register — the game just executes `NOP NOP` between writes and reads.
 
 ### DSP-4 Commands (verified against Snes9x HLE)

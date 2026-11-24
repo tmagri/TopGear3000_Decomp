@@ -19,8 +19,10 @@
 
 > **Corrected by full-ROM static analysis (2026-11-20).** Earlier revisions of this
 > document (and `agents.md`) claimed a byte-port at `$00:$3000-$3FFF`. No instruction
-> in the ROM accesses that window. The game talks to the DSP-4 exclusively through
-> **long-addressed word access to `$30:$8000`**:
+> in the ROM accesses that window. The game talks to the DSP-4 only through
+> **word access to `$30:$8000`**, in two forms — long-addressed
+> (`STA.l $308000`) and absolute with `DB=$30` (`STA $8000`). Measured traffic is
+> **89% the absolute form**; see §6D:
 
 | Address | Direction | Width | Description |
 |---|---|---|---|
@@ -194,6 +196,38 @@ model can disagree with it. Over one 8000-frame race (1,675,496 I/O accesses):
 
 `OP00` is 74% of all DSP-4 traffic. Implement and verify it first; nothing else
 is close.
+
+### D. Two different instruction forms reach the DSP-4
+
+Earlier revisions of this document (and `agents.md`) describe the DSP-4 as
+reached **exclusively** through `STA.l $308000` with 16-bit A. The measured
+stream says otherwise, and the difference matters for a shim:
+
+| Instruction form | Runtime events | Share |
+|---|---|---|
+| `STA $8000` (3-byte absolute, needs `DB`) | **127,196** | 89.0% |
+| `STA.l $308000` (4-byte long, bank in the operand) | 11,932 | 8.4% |
+| unattributed | 4,311 | 3.0% |
+
+Both forms were confirmed by decoding the bytes at each recorded access
+(`make dsp4-sites` walks the PC back to the opcode). The absolute form is the
+majority: it is a **single 16-bit store**, so the DSP-4 sees the whole word
+atomically instead of as two sequential byte writes.
+
+A note on how these are counted: the *static* instruction count in the ROM is
+1,084 `STA $8000` vs 394 `STA.l $308000`, but that understates the absolute form
+at runtime because the same routine is reached through several bank mirrors
+(`$02`/`$82`, `$03`/`$83`, `$04`/`$84`) and executes on every frame.
+
+Measured data-bank mix at the window itself (sampled): `DBR=$30` for 86.5% of
+accesses, with `$83` (9.4%) and `$7E` (3.9%) also present. The non-`$30` samples
+are consistent with the long form (which carries its own bank and ignores `DB`)
+and with DMA-side traffic; they are *not* absolute-form accesses with a wrong
+bank, which would not reach the window at all.
+
+**Consequence for the shim:** do not assume every command word arrives as two
+separate byte writes, and do not hook only the long-addressed form — either
+mistake mis-segments the command stream for most of a race.
 
 ### D. Which opcodes are vectorisable
 

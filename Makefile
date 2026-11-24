@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -173,6 +173,16 @@ dsp4-attrib:
 	@test -f build/dsp4io/state6800.txt || { \
 		echo "no state trace; record one with TG_DSP4_STATE and TG_DSP4 set"; exit 1; }
 	@$(PYTHON) $(TOOLS_DIR)/dsp4attrib.py build/dsp4io/state6800.txt
+
+# Prove a DSP-4 call site's WRAM operands with VALUES, not just addresses.
+# Joins a per-frame WRAM dump with the traced A register on the same frame.
+# Record one with:
+#   TG_CORR=build/dsp4io/corr.txt TG_FRAMES=6400 \
+#     mesen --testRunner ... tools/trace/correlate.lua baserom/baserom.sfc
+dsp4-prove:
+	@test -f build/dsp4io/corr.txt || { \
+		echo "no correlation artifact; run tools/trace/correlate.lua first"; exit 1; }
+	@$(PYTHON) $(TOOLS_DIR)/dsp4prove.py build/dsp4io/corr.txt
 
 dsp4-verify: build/dsp4_harness
 	@test -f build/dsp4io/cmds.txt || { echo "no commands; run make dsp4-vectors-real"; exit 1; }

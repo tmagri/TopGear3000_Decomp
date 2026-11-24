@@ -111,10 +111,23 @@ relative to page 0 — which is what the snapshot data measures.
 >
 > Reproduce: `python3 tools/dsp4attrib.py build/dsp4io/state6800.txt`.
 >
-> **What is *not* proven:** the client claims below about value ranges come from
-> the coarser 30-frame WRAM snapshots, which are too coarse for variables that
-> change every frame. The addresses are certain; the numeric ranges are
-> indicative. A per-frame WRAM dump would settle the values.
+> **Values are proven too.** A dedicated per-frame correlation run
+> (`tools/trace/correlate.lua` + `tools/dsp4prove.py`, `make dsp4-prove`) joins a
+> per-frame WRAM dump with the traced `A` register on the same frame:
+>
+> | Window | Exact matches |
+> |---|---|
+> | all `OP11` calls | 2,417 / 2,624 (92.11%) |
+> | from frame 5892 | **532 / 532 (100.00%)** |
+>
+> The 207 misses are all in frames 5877-5891, the race's first 15 frames, where
+> the operands still hold uninitialised constants (`FF18`/`00E8`) while the track
+> loads. In steady state **every** operand store sends exactly the same frame's
+> `$7E:0116`/`$0118`/`$011A`/`$011C`.
+>
+> Note also that `OP11` is a **track-setup burst, not a per-frame routine**: all
+> 2,624 calls occur in 19 frames (5877-5895), ~140 per frame. That is why it is
+> 11.6% of commands despite running for a fifth of a second.
 
 | Address | Size | Description | Measured |
 |---|---|---|---|
