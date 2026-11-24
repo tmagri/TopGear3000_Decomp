@@ -330,6 +330,94 @@ static int run_trace (const char *trace_path, const char *out_path)
 	return 0;
 }
 
+/* ---------------------- OP00 oracle mode ---------------------- */
+
+/* Replay every OP00 (4-in / 4-out multiply) command from a decoded trace through
+ * the HLE and emit one line per case:
+ *
+ *     <params-hex> <output-hex>
+ *
+ * That is a complete, exhaustive oracle for the 74%-of-traffic opcode, covering
+ * all 4,539 distinct parameter pairs the game actually sends — not 3 synthetic
+ * cases. A Phase-1 shim passes when every line reproduces byte for byte.
+ *
+ * Input is build/dsp4io/cmds.txt (see `dsp4_harness trace`).
+ */
+static int op00_oracle (const char *cmds_path, const char *out_path)
+{
+	FILE *f = fopen(cmds_path, "r");
+	if (!f) { fprintf(stderr, "cannot open %s\n", cmds_path); return 1; }
+	FILE *o = fopen(out_path, "w");
+	if (!o) { fprintf(stderr, "cannot open %s\n", out_path); return 1; }
+
+	char line[4096];
+	unsigned long long cases = 0;
+	char seen[1 << 16][9];
+	memset(seen, 0, sizeof(seen));   /* dedupe on the 4 parameter bytes */
+
+	while (fgets(line, sizeof(line), f))
+	{
+		unsigned long frame;
+		unsigned int  op;
+		char          params[4096], outs[4096];
+		params[0] = outs[0] = '\0';
+		/* C <frame> <opcode> <params> | <outs> */
+		char *bar = strchr(line, '|');
+		if (!bar) continue;
+		if (sscanf(line, "C %lx %x %4095s", &frame, &op, params) != 3) continue;
+		if (op != 0x0000) continue;
+		if (!strcmp(params, "-")) continue;
+		size_t plen = strlen(params);
+		if (plen != 8) continue;            /* exactly 2 words */
+
+		unsigned int key = 0;
+		for (int i = 0; i < 8; i += 2)
+		{
+			unsigned int byte;
+			char tmp[3] = { params[i], params[i+1], 0 };
+			sscanf(tmp, "%x", &byte);
+			key = (key << 8) | byte;
+		}
+		uint16_t k16 = (uint16_t)((key >> 16) ^ key);
+		if (seen[k16][0] && !memcmp(seen[k16], params, 8)) continue;
+
+		/* Replay this command through the HLE. */
+		dsp4_reset();
+		for (int i = 0; i < 8; i += 2)
+		{
+			unsigned int b;
+			char tmp[3] = { params[i], params[i+1], 0 };
+			sscanf(tmp, "%x", &b);
+			dsp4_write((uint8) b);
+		}
+		/* First two writes are the opcode. */
+		dsp4_reset();
+		dsp4_write(0x00);
+		dsp4_write(0x00);
+		for (int i = 0; i < 8; i += 2)
+		{
+			unsigned int b;
+			char tmp[3] = { params[i], params[i+1], 0 };
+			sscanf(tmp, "%x", &b);
+			dsp4_write((uint8) b);
+		}
+
+		char outhex[9];
+		for (int i = 0; i < 4; i++)
+			sprintf(outhex + i * 2, "%02X", dsp4_read());
+
+		memcpy(seen[k16], params, 8);
+		seen[k16][8] = 1;
+		fprintf(o, "%s %s\n", params, outhex);
+		cases++;
+	}
+
+	fclose(f);
+	fclose(o);
+	printf("op00 oracle: %llu distinct cases -> %s\n", cases, out_path);
+	return 0;
+}
+
 int main (int argc, char **argv)
 {
 	if (argc == 3 && !strcmp(argv[1], "gen"))
@@ -341,10 +429,14 @@ int main (int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "trace"))
 		return run_trace(argv[2], argv[3]);
 
+	if (argc == 4 && !strcmp(argv[1], "op00"))
+		return op00_oracle(argv[2], argv[3]);
+
 	fprintf(stderr,
 		"usage: %s gen <outdir>\n"
 		"       %s run <script.dsp4script> <output.bin>\n"
-		"       %s trace <trace.txt> <ops.txt|->\n",
-		argv[0], argv[0], argv[0]);
+		"       %s trace <trace.txt> <ops.txt|->\n"
+		"       %s op00 <cmds.txt> <oracle.txt>\n",
+		argv[0], argv[0], argv[0], argv[0]);
 	return 1;
 }

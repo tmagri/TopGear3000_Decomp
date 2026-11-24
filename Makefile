@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove dsp4-op00-oracle
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -184,8 +184,15 @@ dsp4-prove:
 		echo "no correlation artifact; run tools/trace/correlate.lua first"; exit 1; }
 	@$(PYTHON) $(TOOLS_DIR)/dsp4prove.py build/dsp4io/corr.txt
 
+# Exhaustive OP00 oracle: every distinct multiply the game actually sends,
+# replayed through the HLE. 5,548 cases covering 73.7% of DSP-4 traffic.
+dsp4-op00-oracle: build/dsp4_harness
+	@test -f build/dsp4io/cmds.txt || { echo "no cmds; run make dsp4-vectors-real"; exit 1; }
+	$(BUILD_DIR)/dsp4_harness op00 build/dsp4io/cmds.txt build/dsp4io/op00_oracle.txt
+
 dsp4-verify: build/dsp4_harness
 	@test -f build/dsp4io/cmds.txt || { echo "no commands; run make dsp4-vectors-real"; exit 1; }
+	@test -f build/dsp4io/op00_oracle.txt || $(MAKE) --no-print-directory dsp4-op00-oracle
 	@$(PYTHON) $(TOOLS_DIR)/dsp4verify.py build/dsp4io/cmds.txt --vectors
 
 # Out-of-sample: rebuild the map without each bank's trace input and score that

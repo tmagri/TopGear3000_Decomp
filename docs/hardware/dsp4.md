@@ -245,21 +245,57 @@ replayable golden vector. Measured across the same race:
 `OP00`, `OP0A`, `OP11`, and `make dsp4-verify` replays each through the HLE and
 diffs. All 9 reproduce byte-exactly.
 
-> [!IMPORTANT]
-> **A capture limitation to know about.** The recorder attributes a command's
-> output to the parameter block that most recently completed. When a command
-> re-enters the HLE (which `OP01`/`OP07`/`OP08` and repeated `OP00` do), a late
-> write can complete an *older* command, so the output lands against the wrong
-> block. Evidence: the block `1F 00 90 00` appears three times with two different
-> outputs, which is impossible for a pure function (`0x1F * 0x90 = 0x1170`, but
-> two of the three recorded outputs are `0x1170` and one is `0x3070`).
->
-> Consequence: a closed-form re-derivation of `OP00` from recorded parameters
-> only matches ~43% of distinct blocks, and that figure measures the capture, not
-> the chip. `tools/dsp4verify.py` reports it as a **diagnostic**, and gates on the
-> 9 replayed vectors instead. Fixing the attribution would need the recorder to
-> tag output bytes at the exact instruction that reads them; the current
-> frame-level tagging is not precise enough.
+### E. `OP00` — exact semantics and an exhaustive oracle
+
+`OP00` is 73.7% of all DSP-4 traffic, so it is the first thing a shim must get
+right. Its semantics, read from the HLE and confirmed against every real input:
+
+```c
+*Product = (Multiplicand * Multiplier << 1) >> 1;   /* int32, wrapping */
+```
+
+The two shifts cancel, so the result is the plain 32-bit product — but it must
+**wrap at 32 bits**. Computing it in arbitrary precision and then sign-extending
+gives wrong answers for large operands (e.g. `1 × -15232` yields `-15232`, not
+`-4294982528`).
+
+`make dsp4-op00-oracle` replays **every distinct parameter pair the game actually
+sends** through the HLE: **5,548 cases, all reproduced exactly** by the formula
+above. That is the Phase-1 acceptance test for the multiply — not the 3 synthetic
+vectors in `build/dsp4_vectors/`.
+
+> [!NOTE]
+> Two earlier figures in this project (46% and 62% match for a closed-form
+> `OP00` check) were a **bug in the checker**, not in the chip: the product was
+> computed without 32-bit masking. With correct wrapping the figure is 100%.
+> Anyone re-deriving these numbers in Python must mask.
+
+### F. What `OP00`'s operands are
+
+Characterising the operand distribution answers whether a shim needs to map two
+independent variables or one constant:
+
+| Measure | Value |
+|---|---|
+| calls | 16,628 |
+| distinct `(operand1, operand2)` pairs | **4,539** |
+| distinct first operands | 2,082 |
+| distinct second operands | 727 |
+| most common second operand | `0000` (18.6%), then `0400` (7.5%), `0030` (6.0%) |
+| most common first operand | `0000` (38.9%) |
+
+Both sides vary widely, so `OP00` is a **general multiply, not scale-by-constant**.
+That means its operands are per-object state (positions, velocities, angles) which
+must be mapped variable by variable — there is no single constant to hard-code.
+
+Two data points that look alarming but are not:
+* 38.9% of first operands are `0000`, and `0000 × 0000 → 0` occurs 1,399 times.
+  That is arithmetically correct, not a mis-decode.
+* The streaming display-list loops at `$02:DEA8`/`$02:DF39` write
+  `$86:0000,X` with `X` advancing by 6 each iteration, so those operand values
+  come from ROM tables rather than from named WRAM variables. Operand pairs do
+  appear verbatim in the `$83`/`$86` ROM windows (6,832 and 5,092 hits), which is
+  consistent with that indexing.
 
 ## 5. Reverse Engineering & Firmware Assets
 

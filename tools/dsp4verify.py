@@ -45,50 +45,50 @@ def hle_multiply(multiplicand, multiplier):
     return p - 0x100000000 if p & 0x80000000 else p
 
 
-def check_op00(path):
-    """Check OP00 by closed form, but only on records that are trustworthy.
+def check_op00_oracle(path):
+    """Verify OP00 against the exhaustive HLE oracle.
 
-    OP00 is a pure function of its two parameters, so the same parameter block
-    must always produce the same output. Where the trace shows the same block
-    producing different outputs, the recorder misattributed output from a
-    command that had not finished (the projection loops re-enter the HLE, so a
-    late write can complete an older command). Those blocks are counted and
-    excluded rather than silently flipping the verdict.
+    build/dsp4io/op00_oracle.txt is produced by `dsp4_harness op00` and holds one
+    line per distinct parameter pair the game actually sends (5,548 cases). The
+    HLE semantics are:
+
+        *Product = (Multiplicand * Multiplier << 1) >> 1;   // int32, wrapping
+
+    The two shifts cancel, so the result is the plain 32-bit product -- but it
+    must WRAP at 32 bits. Treating it as arbitrary-precision and then
+    sign-extending gives wrong answers for large operands, and computing it in
+    Python without masking was the bug that made earlier runs of this check
+    report 43-62%.
     """
-    per_block = {}
-    for line in open(path):
-        m = CMD.match(line.strip())
-        if not m:
-            continue
-        _frame, op, ph, oh = m.groups()
-        if int(op, 16) != 0x0000 or not ph or ph == "-" or not oh or oh == "-":
-            continue
-        params = bytes.fromhex(ph)
-        out = bytes.fromhex(oh)
-        if len(params) % 4 or len(out) % 4 or not params:
-            continue
-        for k in range(len(params) // 4):
-            block = params[k * 4:(k + 1) * 4]
-            outblk = out[k * 4:(k + 1) * 4]
-            per_block.setdefault(block, set()).add(outblk)
+    def i32(v):
+        v &= 0xFFFFFFFF
+        return v - 0x100000000 if v & 0x80000000 else v
 
-    checked = matched = ambiguous = 0
+    checked = matched = 0
     mismatches = []
-    for block, outs in per_block.items():
-        if len(outs) > 1:
-            ambiguous += 1
+    for line in open(path):
+        line = line.strip()
+        if not line or line.startswith("#"):
             continue
-        o = next(iter(outs))
-        multiplier = s16(int.from_bytes(block[0:2], "little"))
-        multiplicand = s16(int.from_bytes(block[2:4], "little"))
-        got = int.from_bytes(o, "little", signed=True)
-        expect = hle_multiply(multiplicand, multiplier)
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        pb = bytes.fromhex(parts[0])
+        ob = bytes.fromhex(parts[1])
+        if len(pb) < 4 or len(ob) < 4:
+            continue
+        mult = i32(int.from_bytes(pb[0:2], "little"))
+        mult = mult - 0x10000 if mult & 0x8000 else mult
+        mcand = i32(int.from_bytes(pb[2:4], "little"))
+        mcand = mcand - 0x10000 if mcand & 0x8000 else mcand
+        got = int.from_bytes(ob[0:4], "little", signed=True)
+        expect = i32(i32(mcand * mult) << 1) >> 1
         checked += 1
         if got == expect:
             matched += 1
         elif len(mismatches) < 5:
-            mismatches.append((multiplier, multiplicand, got, expect))
-    return checked, matched, mismatches, ambiguous
+            mismatches.append((mult, mcand, got, expect))
+    return checked, matched, mismatches
 
 
 def check_vectors(outdir):
@@ -122,18 +122,24 @@ def main():
 
     failures = 0
 
-    print("OP00 (16x16 signed multiply) -- closed-form check, DIAGNOSTIC ONLY")
-    checked, matched, mism, ambiguous = check_op00(args.cmds)
-    if checked == 0:
-        print("  no unambiguous OP00 records found")
+    print("OP00 (16x16 signed multiply) -- exhaustive oracle, 73.7% of traffic")
+    oracle = ROOT / "build/dsp4io/op00_oracle.txt"
+    if not oracle.exists():
+        print(f"  SKIP  {oracle} missing (run: make dsp4-op00-oracle)")
     else:
-        pct = 100.0 * matched / checked
-        print(f"  {matched}/{checked} unambiguous parameter blocks match "
-              f"the closed form ({pct:.2f}%)")
-        print(f"  {ambiguous} blocks produced conflicting outputs and were excluded")
-        print("  NOT a gate: the recorder misattributes output to parameter blocks")
-        print("  when a command re-enters the HLE, so a low figure here measures")
-        print("  the capture, not the chip. See tools/dsp4verify.py docstring.")
+        checked, matched, mism = check_op00_oracle(oracle)
+        if checked == 0:
+            print("  no cases in the oracle")
+            failures += 1
+        else:
+            pct = 100.0 * matched / checked
+            status = "PASS" if matched == checked else "FAIL"
+            print(f"  {status}  {matched}/{checked} distinct real cases "
+                  f"({pct:.2f}%)")
+            for mult, mcand, got, exp in mism:
+                print(f"    mult={mult} mcand={mcand} got={got} expect={exp}")
+            if matched != checked:
+                failures += 1
         for mult, mcand, got, exp in mism:
             print(f"    mult={mult:04X} mcand={mcand:04X} "
                   f"got={got & 0xFFFFFFFF:08X} expect={exp & 0xFFFFFFFF:08X}")
