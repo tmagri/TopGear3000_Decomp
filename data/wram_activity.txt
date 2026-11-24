@@ -11,9 +11,9 @@ ACTIVE   $000010-$000011    JOY2_HELD                  1 00-01     attract=39900
 ACTIVE   $000012-$000013    JOY2_TRIG                  2 00-3F     attract=76293, menus_race=59348, race=67622, twoplayer=16709
 ACTIVE   $000014-$000017    JOY3 multitap latches ($14 held, $16 trig)     3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
 ACTIVE   $000018-$00001F    JOY4/JOY5 multitap latches ($18/$1A P4, $1C/$1E P5)     3 00-3F     attract=76062, menus_race=56794, race=67393, twoplayer=28347
-ACTIVE   $000020-$000021    JOY3_HELD                  1 00-FF     attract=359052, menus_race=251051, race=287051, twoplayer=215049
-ACTIVE   $000022-$000023    JOY4_HELD                  1 00-01     attract=359052, menus_race=251051, race=287051, twoplayer=215049
-ACTIVE   $00003E-$00003F    PHASE_STEP (was GAME_STATE)    24 00-0C     attract=2732, menus_race=305, race=680, twoplayer=2930
+ACTIVE   $000020-$000021    SERIAL_SHIFT_ACC           1 00-FF     attract=359052, menus_race=251051, race=287051, twoplayer=215049
+ACTIVE   $000022-$000023    SERIAL_SHIFT_ACC2          1 00-01     attract=359052, menus_race=251051, race=287051, twoplayer=215049
+ACTIVE   $00003E-$00003F    PHASE_STEP                24 00-0C     attract=2732, menus_race=305, race=680, twoplayer=2930
 ACTIVE   $000040-$000041    STATE_FRAME               20 00-0C     attract=23, menus_race=82, race=680, twoplayer=1399
 ACTIVE   $000042-$000043    MENU_ANIM                 12 00-A6     attract=5075, menus_race=299, race=997, twoplayer=2928
 ACTIVE   $000048-$000049    MENU_SLOT                 48 00-E1     attract=5251, menus_race=327, race=1092, twoplayer=2733

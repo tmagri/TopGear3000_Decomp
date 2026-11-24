@@ -129,6 +129,20 @@ def parse_map(path):
                       file=sys.stderr)
         else:
             off2 = off1 + parse_size(size) - 1
+        # A row whose verdict field says CORRECTED has a struck-through name
+        # and a new one in bold; the export must carry the new name, not the
+        # one the measurement disproved.
+        # A row marked CORRECTED has had its original name struck through.
+        # The name column carries the corrected name, optionally followed by
+        # "(was ~~OLD~~)"; only the old name is struck, so drop that
+        # parenthetical and keep the real label.
+        if "CORRECTED" in line.upper():
+            cols = [c.strip() for c in line.split("|")[1:-1]]
+            name = cols[2] if len(cols) > 2 else ""
+            name = re.sub(r"\(was.*?\)", "", name)
+            name = re.sub(r"[`~]", "", name).strip()
+            if name:
+                label = name
         entries.append((off1, off2, parse_size(size),
                         re.sub(r"[`~]", "", label).strip(), ln))
     return entries
