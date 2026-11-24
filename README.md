@@ -175,11 +175,15 @@ Three tools made this:
 ### Ground truth: execution traces
 
 Static analysis cannot prove what is code, so the map is checked against
-**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 7 minutes):
+**Mesen 2 code/data logs** recorded headlessly (`make trace`, about 10 minutes):
 20,000 frames of attract mode, 14,000 frames through the option screens,
-16,000 frames of a championship race, and 12,000 frames of a 2-player VS-mode
+16,000 frames of a championship race, 30,000 frames that run the whole
+championship and then browse the Part Shop (`tools/trace/shop.lua` — the
+between-race shop screen, whose idle/selection handler in bank `$0A
+$B0AD-$B0D2` and a text-print path at `$B678-$B67E` no other recording
+executes), and 12,000 frames of a 2-player VS-mode
 race (`tools/trace/twoplayer.lua` — the VS-mode setup menu and its race code
-live in bank `$0A $A500-$AE83`, which the other three recordings never
+live in bank `$0A $A500-$AE83`, which the other recordings never
 execute). Mesen marks every byte of every instruction the CPU actually
 executed, with the M/X widths it had there. That is ground truth in one
 direction: executed bytes the map calls data are certainly wrong; map code
@@ -193,18 +197,18 @@ on it — without the flag, every recording is a different run and
 
 | | executed bytes covered by the map | misaligned | wrong width |
 |---|---|---|---|
-| call graph only (`--baseline`) | 75.2% of 78,370 | 1 | 1 |
-| executed entry points only (`--no-widths`) | 96.9% of 78,370 | 0 | 0 |
-| entry points + traced widths | 100% of 78,370 | 0 | 0 |
-| leave one bank's trace input out (`make trace-honest`) | **76.6%** of 78,370 | 0 | 0 |
+| call graph only (`--baseline`) | 75.2% of 78,415 | 1 | 1 |
+| executed entry points only (`--no-widths`) | 96.9% of 78,415 | 0 | 0 |
+| entry points + traced widths | 100% of 78,415 | 0 | 0 |
+| leave one bank's trace input out (`make trace-honest`) | **76.9%** of 78,415 | 0 | 0 |
 
-**Quote the 76.6%, not the 100%.** Both 100% figures are in-sample and
+**Quote the 76.9%, not the 100%.** Both 100% figures are in-sample and
 circular in the same way: executed bytes are inserted into the map before any
 checker counts misses, so the map built from a trace covers that trace by
-construction. `make trace-honest` rebuilds the whole map eight times, each
+construction. `make trace-honest` rebuilds the whole map nine times, each
 time withholding one bank's seeds *and* widths, and scores that bank — 91.3%
-for `$00`, 64.2% `$01`, 91.7% `$02`, 75.3% `$03`, 68.2% `$05`, 29.4% `$06`,
-52.7% `$0A`, 100% `$04` (160 executed bytes). That is what this method can do
+for `$00`, 64.2% `$01`, 91.7% `$02`, 77.2% `$03`, 68.2% `$05`, 29.4% `$06`,
+52.3% `$0A`, 100% `$04` (160 executed bytes). That is what this method can do
 on gameplay nobody recorded, and it is the number to compare with `--baseline`
 (75.2%) when deciding whether another recording is worth making. The shipped-
 source check below is in-sample too; its value is that it scores the bytes in
@@ -256,7 +260,7 @@ finishes by scoring **the source the build contains** — every committed slice,
 parsed from its `; $ADDR: byte ...` comments — against the trace:
 
 ```
-total: 78,370/78,370 = 100.0% of executed bytes are code in the shipped source;
+total: 78,415/78,415 = 100.0% of executed bytes are code in the shipped source;
        0 instruction(s) contain bytes the trace never fetched as code; 0 split;
        0 width disagreement; 0 dispatch-table bytes inside instructions
 ```
@@ -266,7 +270,11 @@ a decode the CPU proved wrong. An instruction containing a byte Mesen
 flagged as data and never as code cannot have been executed as that
 instruction: it is either false code or a wrong boundary. That test found
 `$00:$F224 SBC ($60)` sitting inside the dispatch table at `$F1E3`, and 34
-instructions like it across the ROM; they are now emitted as data. The third
+instructions like it across the ROM; they are now emitted as data. The shop
+recording added a second kind of catch: it fetched `$03:$F700-$F703` (the
+`AF 00 80 30` operand pair of a never-executed DSP-4 handshake decode at
+`$F6E1`) as *data* — a DMA source, by the read pattern — so the two
+instructions overlapping it are now emitted as `db` too. The third
 needs no trace at all: every `JMP/JSR ($nnnn,X)` operand in the shipped
 source names a dispatch table, `bounded_table()` cuts it where it must end,
 and no byte of that span may fall inside an instruction — the `$00:9EEA`
@@ -278,9 +286,9 @@ recording only covers one playthrough — so the data flag is used only to
 `make trace-check` prints this per bank. Inputs from the logs:
 
 * `data/trace_seeds.txt` — the jump targets and subroutine entries Mesen saw
-  executed, with their traced widths (2,603 of them).
-* `data/trace_widths.txt` — the M/X widths of **all 78,370 executed bytes**,
-  run-length encoded (1,006 lines).
+  executed, with their traced widths (2,608 of them).
+* `data/trace_widths.txt` — the M/X widths of **all 78,415 executed bytes**,
+  run-length encoded (1,005 lines).
 * `data/trace_data.txt` — the runs of bytes Mesen flagged as data and never as
   code. Used only to reject decodes, never to create them.
 
@@ -452,8 +460,9 @@ Still open:
 * banks `$01` (34%), `$03` (48%), `$05` (56%) and `$0A` (35%) are executed and
   only partly mapped — the rest of their code needs a longer recording (or a
   different path through the game), not a better heuristic.
-* one lap of one track was driven. The shop, the other tracks and 2-player
-  mode are still unrecorded.
+* one lap of one track was driven, and the Part Shop is now recorded
+  (`tools/trace/shop.lua`). The other tracks and the password screen are
+  still unrecorded.
 
 A plain linear sweep also invents jump tables out of tile data — it "found" a
 57-entry table at `$8064` in bank `$01` that is a repeating `$E7CE` pattern

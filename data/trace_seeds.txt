@@ -3,6 +3,7 @@
 ;   attract.cdl
 ;   menus_race.cdl
 ;   race.cdl
+;   shop.cdl
 ;   twoplayer.cdl
 ; format: BANK:ADDR M/X   (widths as traced)
 00:8015 8/8
@@ -2375,6 +2376,7 @@
 0A:A37A 16/16
 0A:A381 16/16
 0A:A3C2 16/16
+0A:A3EF 16/16
 0A:A3F4 16/16
 0A:A417 16/16
 0A:A419 16/16
@@ -2536,6 +2538,10 @@
 0A:B087 8/16
 0A:B08C 16/16
 0A:B09C 16/16
+0A:B0AD 16/16
+0A:B0BF 16/16
+0A:B0C2 16/16
+0A:B0D0 16/16
 0A:B0D3 16/16
 0A:B0E1 16/16
 0A:B15E 16/16

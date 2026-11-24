@@ -35,6 +35,18 @@ TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/race.wram TG_WRAM_NAME=race TG_SNAP=
   --Debug.ScriptWindow.ScriptTimeout=400 $ROOT/tools/trace/race.lua \
   $ROOT/baserom/baserom.sfc >/dev/null 2>&1
 echo "recorded $OUT/race.cdl"; [ -f $OUT/race.wram ] && echo "  + race.wram"
+# shop: the between-race Part Shop. Same schedule as race.lua until the
+# post-race screens (A held auto-advances the championship setup menus), then
+# the script browses the shop — the only recording that executes bank $0A
+# $B0AD-$B0D2 / $B678-$B67E (shop idle handler + a text-print path) and the
+# only one whose WRAM shows the $1FBE-$1FD2 draw staging hammered ~12x harder.
+TG_FRAMES=30000 TG_OUT=$OUT/shop.cdl \
+  TG_TRACE_DIR=$ROOT/tools/trace TG_WRAM=$OUT/shop.wram TG_WRAM_NAME=shop TG_SNAP=30 \
+  "$MESEN" --testRunner --doNotSaveSettings --Snes.RamPowerOnState=AllZeros \
+  --Snes.Port1.Type=SnesController --Debug.ScriptWindow.AllowIoOsAccess=true \
+  --Debug.ScriptWindow.ScriptTimeout=800 $ROOT/tools/trace/shop.lua \
+  $ROOT/baserom/baserom.sfc >/dev/null 2>&1
+echo "recorded $OUT/shop.cdl"; [ -f $OUT/shop.wram ] && echo "  + shop.wram"
 # twoplayer: 2-player VS-mode race (the VS-mode setup menu and its race code
 # live in bank $0A $A500-$AE83, which the attract/menu/championship recordings
 # never execute; 2-player projection in bank $03)

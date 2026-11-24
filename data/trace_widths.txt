@@ -3,6 +3,7 @@
 ;   attract.cdl
 ;   menus_race.cdl
 ;   race.cdl
+;   shop.cdl
 ;   twoplayer.cdl
 ; format: BANK:FROM-TO M/X   (TO inclusive; widths as traced)
 00:8002-802F 8/8
@@ -978,12 +979,10 @@
 0A:AE83-AEB8 16/16
 0A:B037-B079 16/16
 0A:B07A-B088 8/16
-0A:B089-B0AC 16/16
-0A:B0D3-B0D8 16/16
+0A:B089-B0D8 16/16
 0A:B0E1-B119 16/16
 0A:B15E-B167 16/16
-0A:B659-B677 16/16
-0A:B67F-B6B8 16/16
+0A:B659-B6B8 16/16
 0A:B6B9-B6C4 8/16
 0A:B6C5-B6D7 16/16
 0A:B6D8-B6DE 8/16

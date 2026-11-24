@@ -1,7 +1,7 @@
 # SNES Work RAM (WRAM) Map — Top Gear 3000
 
 > **Status: measured, first pass.** Every row below is annotated with what the
-> four headless recordings (`attract`, `menus_race`, `race`, `twoplayer`;
+> five headless recordings (`attract`, `menus_race`, `race`, `shop`, `twoplayer`;
 > `build/trace/*.wram`, written by `tools/trace/wram.lua`) actually wrote to it:
 > peak per-byte write count per recording (Mesen 2 core access counters) and
 > the value range seen in 30-frame snapshots of the low page. The raw files stay
@@ -13,9 +13,11 @@
 >
 > Verdicts: **ACTIVE** (value varies across snapshots or written ≥10×),
 > **WRITTEN** (1–9 writes, constant — init-only in these recordings),
-> **SILENT** (0 writes). First measured pass: 25 rows scored, **25 ACTIVE,
+> **SILENT** (0 writes). First measured pass: 29 rows scored, **29 ACTIVE,
 > 0 WRITTEN, 0 SILENT**; two rows were corrected from the original hypothesis
-> (see `JOY3_HELD`/`JOY4_HELD` and `GAME_STATE` below).
+> (see `JOY3_HELD`/`JOY4_HELD` and `GAME_STATE` below). The `shop` recording
+> (reached deterministically via `tools/trace/shop.lua`) contributes the
+> Part Shop's WRAM footprint — see the `$0144` and `$1FBE` rows.
 > chg = snapshot-to-snapshot value changes; range = per-byte value range.
 >
 > **Direct-page caveat:** DP-relative accesses land at `$7E:(D+offset)`.
@@ -68,6 +70,7 @@ relative to page 0 — which is what the snapshot data measures.
 | Address | Size | Description | Measured |
 |---|---|---|---|
 | `$7E:0100`–`$01FF` | 256B | 65816 CPU stack | **ACTIVE** — hottest region in WRAM: 0.8M–1.4M writes per recording. |
+| `$7E:0144`–`$0145` | 2B | Text/UI draw cursor | **ACTIVE** — 136,808–908,195 writes; the shop recording hammers it ~6.6× harder than the race (908K vs 137K in 30K vs 16K frames ≈ 12× the rate): the shop redraws its text every frame. |
 | `$7E:0196` | 2B | Sound driver command buffer parameter | **ACTIVE** — 73–8.8K writes; `00–FF` range. |
 | `$7E:0198` | 2B | APU communication queue write pointer | **ACTIVE** — 18–34 writes. |
 | `$7E:019A` | 2B | APU communication queue status flag | **ACTIVE** — 298–579 writes; `00–C0`. |
@@ -85,6 +88,10 @@ relative to page 0 — which is what the snapshot data measures.
 ---
 
 ## Vehicle Physics & AI Opponent Arrays ($7E:0800–$7E:1FFF)
+
+| Address | Size | Description | Measured |
+|---|---|---|---|
+| `$7E:1FBE`–`$1FD2` | 21B | Shop/overlay draw staging | **ACTIVE** — 1,005,911 peak writes in the 30K-frame shop recording vs 15,779–85,679 in the others (`wram_activity.txt`): a per-frame staging block the Part Shop's draw loop rebuilds continuously. No byte is shop-*only* written — every recording uses the same workspace, the shop just drives it ~12× harder than the race does per frame. |
 
 ## Track Projection & HDMA Buffers ($7E:2000–$7F:FFFF)
 
