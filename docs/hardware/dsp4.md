@@ -169,6 +169,122 @@ DSP-4 routine in the race loop, at ~205 calls per recording.
 it, so bank `$04` sits at 0.6% code coverage in `data/trace_data.txt`. The DSP-4
 race path does execute it.
 
+### C. Opcode frequency (decoded by the HLE, not guesswork)
+
+An earlier revision of this section counted "the first 16-bit write after a read
+burst" as the opcode. That is wrong: parameter blocks are themselves sequences of
+16-bit writes, and the HLE has a rule where a write can consume a pending output
+byte. The resulting histogram was full of parameter words (`$20F7`, `$8000`,
+`$0717`) masquerading as opcodes.
+
+The authoritative decode replays the recorded stream through the **Snes9x HLE's
+own state machine** (`build/dsp4_harness trace`), so no hand-written protocol
+model can disagree with it. Over one 8000-frame race (1,675,496 I/O accesses):
+
+| Opcode | Commands | Share |
+|---|---|---|
+| `$0000` (`OP00`) | **16,628** | 73.7% |
+| `$0011` (`OP11`) | 2,624 | 11.6% |
+| `$000A` (`OP0A`) | 1,398 | 6.2% |
+| `$000B` (`OP0B`) | 636 | 2.8% |
+| `$0007` (`OP07`) | 319 | 1.4% |
+| `$0001` (`OP01`) | 319 | 1.4% |
+| `$0009` (`OP09`) | 318 | 1.4% |
+| `$0008` (`OP08`) | 317 | 1.4% |
+
+`OP00` is 74% of all DSP-4 traffic. Implement and verify it first; nothing else
+is close.
+
+### D. Which opcodes are vectorisable
+
+Only commands that are a pure function of their own parameter block can become a
+replayable golden vector. Measured across the same race:
+
+| Opcode | Vectorisable | Why |
+|---|---|---|
+| `OP00`, `OP0A`, `OP11` | **yes** | pure function of the parameter block |
+| `OP01`, `OP07`, `OP08` | no | multi-stage: the HLE streams through `DSP4.Logic` across several calls, so one block does not determine the result |
+| `OP09` | no | emits no output-queue bytes at all |
+| `OP0B` | no | writes to OAM rows; result depends on accumulated `DSP4.OAM_Row` state |
+
+`make dsp4-vectors-real` therefore emits **9 verified cases** covering
+`OP00`, `OP0A`, `OP11`, and `make dsp4-verify` replays each through the HLE and
+diffs. All 9 reproduce byte-exactly.
+
+> [!IMPORTANT]
+> **A capture limitation to know about.** The recorder attributes a command's
+> output to the parameter block that most recently completed. When a command
+> re-enters the HLE (which `OP01`/`OP07`/`OP08` and repeated `OP00` do), a late
+> write can complete an *older* command, so the output lands against the wrong
+> block. Evidence: the block `1F 00 90 00` appears three times with two different
+> outputs, which is impossible for a pure function (`0x1F * 0x90 = 0x1170`, but
+> two of the three recorded outputs are `0x1170` and one is `0x3070`).
+>
+> Consequence: a closed-form re-derivation of `OP00` from recorded parameters
+> only matches ~43% of distinct blocks, and that figure measures the capture, not
+> the chip. `tools/dsp4verify.py` reports it as a **diagnostic**, and gates on the
+> 9 replayed vectors instead. Fixing the attribution would need the recorder to
+> tag output bytes at the exact instruction that reads them; the current
+> frame-level tagging is not precise enough.
+
+## 5. Reverse Engineering & Firmware Assets
+
+* Firmware dumps reside in `baserom/firmware/`:
+  - `dsp4.data.rom` (SHA-1: `8f2ffb9c1702aa2f76191e98f3fef43f73e5aab7`)
+  - `dsp4.program.rom` (SHA-1: `1abee528a59238fd5668fdcffd598d079cb056c2`)
+  - `dsp4.bin` (8,192 bytes combined)
+
+---
+
+## 6. Measured Runtime Traffic (not synthetic)
+
+Everything above is static analysis. This section is **measured** from a headless
+Mesen run: `make dsp4-trace` records every byte the CPU writes to and reads from
+`$30:8000`, then `make dsp4-sites` attributes each access to the instruction
+that performed it.
+
+Why it matters: the golden vectors in `build/dsp4_vectors/` are synthetic and
+cover **7 of the 15 opcodes**. They cannot tell you what the game actually sends,
+and they say nothing about the six call sites that read a result with **no settle**
+after the write.
+
+### A. When the DSP-4 is touched
+
+The DSP-4 is **not accessed at all** until a race starts. A boot or attract-mode
+recording shows only reads (the `$00:$8080` handshake polling `$FFFF`); the first
+*write* lands at **frame 5766**, when the race begins. A short recording that
+shows "0 writes" is correct, not a broken capture.
+
+### B. Executed access sites (race, 8000 frames)
+
+1,675,496 accesses in total, 2000 with CPU state captured. The dominant driver is
+bank `$01`, not bank `$02`:
+
+| Site | Accesses | W | R | Instruction |
+|---|---|---|---|---|
+| `$00:8091` | 512 | 0 | 512 | `CMP.l $308000` (boot handshake) |
+| `$01:E72B` | 206 | 206 | 0 | `STA.l $308000` |
+| `$01:E732` | 204 | 204 | 0 | `STA.l $308000` |
+| `$01:E739` | 204 | 204 | 0 | `STA.l $308000` |
+| `$01:E740` | 204 | 204 | 0 | `STA.l $308000` |
+| `$01:E747` | 204 | 204 | 0 | `STA.l $308000` |
+| `$01:E756` | 204 | 0 | 204 | `LDA.l $308000` |
+| `$02:A590` | 40 | 40 | 0 | `STA.l $308000` |
+| `$02:A59A` | 40 | 40 | 0 | `STA.l $308000` |
+| `$02:A5A1` | 40 | 40 | 0 | `STA.l $308000` |
+| `$02:A5A6` | 40 | 0 | 40 | `LDA.l $308000` |
+| `$02:A5AD` | 40 | 0 | 40 | `LDA.l $308000` |
+| `$84:A568`/`A56D`/`A574` | 2 each | 6 | 0 | `STA.l $308000` |
+| `$84:A579`/`A57D` | 2 each | 0 | 4 | `LDA.l $308000` |
+
+The `$01:E72B`–`$E756` block is a five-write, one-read command — the highest-traffic
+DSP-4 routine in the race loop, at ~205 calls per recording.
+
+`$84:xxxx` is the **FastROM mirror of bank `$04`** (`$84 & $7F = $04`). The code at
+`$04:A568` *is* decoded (`bank04_code.asm:845`), but the CDL trace never executed
+it, so bank `$04` sits at 0.6% code coverage in `data/trace_data.txt`. The DSP-4
+race path does execute it.
+
 ### C. Opcode frequency
 
 Recovered by taking the first 16-bit write after a read burst:

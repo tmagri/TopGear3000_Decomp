@@ -208,6 +208,128 @@ static int gen_vectors (const char *outdir)
 
 /* ---------------------- main ---------------------- */
 
+/* ---------------------- trace replay mode ---------------------- */
+
+/* Replay a recorded I/O trace (tools/trace/dsp4io.lua format) through the real
+ * HLE, recording for every command: the opcode, the parameter bytes the game
+ * sent, and the result bytes the HLE produced.
+ *
+ * This is the authoritative decoder. The HLE's own state machine handles the
+ * "a write clears a pending read" rule and every per-opcode byte count, so no
+ * hand-written protocol model can disagree with it. It is also how real golden
+ * vectors are produced: the synthetic ones in build/dsp4_vectors/ cover 7
+ * opcodes with hand-built inputs.
+ *
+ * Trace line:  E <frame> <W|R> <addr> <value> [state...]
+ *
+ * Output line (one per command):
+ *   C <frame> <opcode> <param-bytes-hex> | <out-bytes-hex>
+ */
+static int run_trace (const char *trace_path, const char *out_path)
+{
+	FILE *f = fopen(trace_path, "r");
+	if (!f) { fprintf(stderr, "cannot open %s\n", trace_path); return 1; }
+
+	FILE *o = NULL;
+	if (out_path && strcmp(out_path, "-") != 0)
+	{
+		o = fopen(out_path, "w");
+		if (!o) { fprintf(stderr, "cannot open %s\n", out_path); return 1; }
+	}
+
+	dsp4_reset();
+
+	char line[1024];
+	unsigned long long writes = 0, reads = 0, cmds = 0;
+	unsigned long cur_frame = 0;
+
+	/* A command executes when its parameter count is reached. The catch: some
+	 * opcode bodies (DSP4_OP0B, the projection loops) re-enter DSP4_SetByte
+	 * with a different in_count, so reading DSP4.command / in_count AFTER the
+	 * write reports the *next* stage, not the one that just ran. So snapshot
+	 * everything BEFORE each write. */
+	uint16 snap_cmd = 0;
+	uint32 snap_in_count = 0;
+	uint32 snap_in_index = 0;
+	uint32 snap_out_count = 0;
+	int    fresh = 0;            /* current command has not been recorded */
+	uint8  snap_params[512];
+	uint8  snap_output[512];
+
+	while (fgets(line, sizeof(line), f))
+	{
+		if (line[0] != 'E') continue;
+
+		unsigned long  frame;
+		char           dir;
+		unsigned int   addr, value;
+		if (sscanf(line, "E %lu %c %x %x", &frame, &dir, &addr, &value) != 4)
+			continue;
+		if (addr != 0x308000 && addr != 0x308001) continue;
+
+		cur_frame = frame;
+
+		int was_waiting = DSP4.waiting4command;
+
+		/* Snapshot pre-write state. */
+		snap_cmd       = DSP4.command;
+		snap_in_count  = DSP4.in_count;
+		snap_in_index  = DSP4.in_index;
+		snap_out_count = DSP4.out_count;
+		memcpy(snap_params, DSP4.parameters, sizeof(snap_params));
+		memcpy(snap_output, DSP4.output,     sizeof(snap_output));
+
+		if (dir == 'W') { dsp4_write((uint8) value); writes++; }
+		else            { dsp4_read();                 reads++;  }
+
+		/* A new logical command begins when waiting4command falls 1 -> 0,
+		 * i.e. its opcode has just been fully consumed. */
+		if (was_waiting && !DSP4.waiting4command)
+			fresh = 1;
+
+		/* The write that completes a command is the one where the
+		 * pre-write in_index was one short of in_count (words are 2 bytes). */
+		int completed = 0;
+		if (snap_in_count > 0 && snap_in_index + 1 == snap_in_count)
+			completed = 1;
+		/* Zero-parameter command: executes on its opcode write. */
+		if (snap_in_count == 0 && snap_cmd != 0 && dir == 'W' &&
+		    DSP4.out_count > 0 && DSP4.out_index == 0 && snap_in_index == 0)
+			completed = 1;
+
+		if (completed && o)
+		{
+			fprintf(o, "C %06lX %04X ", cur_frame, snap_cmd);
+			if (snap_in_count == 0)
+			{
+				fprintf(o, "-");
+			}
+			else
+			{
+				for (uint32 i = 0; i < snap_in_count && i < 512; i++)
+					fprintf(o, "%02X", snap_params[i]);
+			}
+			/* Only this command's own output. Falling back to the previous
+			 * command's buffer would attribute stale bytes to commands that
+			 * produce none (OP0B writes to OAM, the projection loops stream
+			 * across several calls). */
+			fprintf(o, " | ");
+			for (uint32 i = 0; i < DSP4.out_count && i < 512; i++)
+				fprintf(o, "%02X", DSP4.output[i]);
+			fprintf(o, "\n");
+			cmds++;
+			fresh = 0;
+		}
+	}
+
+	fclose(f);
+	if (o) fclose(o);
+
+	printf("trace %s: %llu writes, %llu reads, %llu commands\n",
+	       trace_path, writes, reads, cmds);
+	return 0;
+}
+
 int main (int argc, char **argv)
 {
 	if (argc == 3 && !strcmp(argv[1], "gen"))
@@ -216,9 +338,13 @@ int main (int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "run"))
 		return run_script(argv[2], argv[3]);
 
+	if (argc == 4 && !strcmp(argv[1], "trace"))
+		return run_trace(argv[2], argv[3]);
+
 	fprintf(stderr,
 		"usage: %s gen <outdir>\n"
-		"       %s run <script.dsp4script> <output.bin>\n",
-		argv[0], argv[0]);
+		"       %s run <script.dsp4script> <output.bin>\n"
+		"       %s trace <trace.txt> <ops.txt|->\n",
+		argv[0], argv[0], argv[0]);
 	return 1;
 }

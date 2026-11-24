@@ -20,7 +20,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites
+.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -149,6 +149,34 @@ dsp4-trace: check_baserom
 dsp4-sites: check_baserom
 	@test -f build/dsp4io/race.txt || { echo "no artifact; run make dsp4-trace"; exit 1; }
 	@$(PYTHON) $(TOOLS_DIR)/dsp4sites.py build/dsp4io/race.txt
+
+# Decode the recorded stream through the Snes9x HLE's own state machine, which
+# is the authoritative protocol (no hand-written model can disagree with it),
+# then emit real golden vectors from the commands it identifies.
+#   build/dsp4io/<mode>.txt  raw I/O          (tools/trace/dsp4io.lua)
+#   build/dsp4io/cmds.txt    one line per command (dsp4_harness trace)
+#   build/dsp4_vectors_real/ replayable .dsp4script + .out pairs
+dsp4-vectors-real: build/dsp4_harness
+	@test -f build/dsp4io/race.txt || { echo "no trace; run make dsp4-trace"; exit 1; }
+	$(BUILD_DIR)/dsp4_harness trace build/dsp4io/race.txt build/dsp4io/cmds.txt
+	@rm -rf build/dsp4_vectors_real
+	$(PYTHON) $(TOOLS_DIR)/dsp4vectors.py build/dsp4io/cmds.txt --verify
+
+# Gate: replay every recorded vector through the HLE and diff. 15 cases covering
+# OP00, OP0A and OP11. (The projection loops and OP0B are stateful, so one
+# parameter block does not determine their result and they are not vectorised.)
+# Prove which direct-page words a DSP-4 call site consumes, from traced A/D.
+# OP11's four operands resolve to $7E:0116/$0118/$011A/$011C.
+# Needs a state-carrying trace:
+#   TG_DSP4_STATE=400000 TG_DSP4=build/dsp4io/state.txt make dsp4-trace
+dsp4-attrib:
+	@test -f build/dsp4io/state6800.txt || { \
+		echo "no state trace; record one with TG_DSP4_STATE and TG_DSP4 set"; exit 1; }
+	@$(PYTHON) $(TOOLS_DIR)/dsp4attrib.py build/dsp4io/state6800.txt
+
+dsp4-verify: build/dsp4_harness
+	@test -f build/dsp4io/cmds.txt || { echo "no commands; run make dsp4-vectors-real"; exit 1; }
+	@$(PYTHON) $(TOOLS_DIR)/dsp4verify.py build/dsp4io/cmds.txt --vectors
 
 # Out-of-sample: rebuild the map without each bank's trace input and score that
 # bank. This is the figure to quote; the in-sample 100% is guaranteed by

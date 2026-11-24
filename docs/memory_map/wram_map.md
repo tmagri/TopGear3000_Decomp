@@ -93,6 +93,46 @@ relative to page 0 — which is what the snapshot data measures.
 |---|---|---|---|
 | `$7E:1FBE`–`$1FD2` | 21B | Shop/overlay draw staging | **ACTIVE** — 1,005,911 peak writes in the 30K-frame shop recording vs 15,779–85,679 in the others (`wram_activity.txt`): a per-frame staging block the Part Shop's draw loop rebuilds continuously. No byte is shop-*only* written — every recording uses the same workspace, the shop just drives it ~12× harder than the race does per frame. |
 
+## DSP-4 Operand Block ($7E:0114–$7E:011F)
+
+> These four words are the **proven** inputs of `OP11` (horizontal screen
+> mapping), the second-hottest DSP-4 command (2,624 calls per race). They are
+> read as direct-page `$16`/`$18`/`$1A`/`$1C` at `bank01_code.asm:3934`–`3947`,
+> and the DSP-4 call site runs with **`D = $0100`** (measured, 100% of accesses),
+> so the direct-page offsets resolve to `$7E:0116`–`$7E:011C`.
+>
+> The **addresses are proven**, not inferred. A runtime trace recorded with CPU
+> state (`TG_DSP4_STATE`, 26,240 stores in this range) shows:
+> * the command store always sends `$0011` — 5,248/5,248 samples, so this site
+>   really is `OP11`;
+> * `D = $0100` at **every** sample (26,240/26,240), so the direct-page offsets
+>   resolve deterministically;
+> * the four operand stores therefore land on exactly four words.
+>
+> Reproduce: `python3 tools/dsp4attrib.py build/dsp4io/state6800.txt`.
+>
+> **What is *not* proven:** the client claims below about value ranges come from
+> the coarser 30-frame WRAM snapshots, which are too coarse for variables that
+> change every frame. The addresses are certain; the numeric ranges are
+> indicative. A per-frame WRAM dump would settle the values.
+
+| Address | Size | Description | Measured |
+|---|---|---|---|
+| `$7E:0116` | 2B | `OP11` operand A (horizontal mapping word 1) | **ACTIVE** — 77 changes / 261 snapshots, 56 distinct values, 12 distinct at runtime. |
+| `$7E:0118` | 2B | `OP11` operand B | **ACTIVE** — 73 changes, 36 distinct, 23 distinct at runtime. |
+| `$7E:011A` | 2B | `OP11` operand C | **ACTIVE** — 75 changes, 31 distinct, 17 distinct at runtime. |
+| `$7E:011C` | 2B | `OP11` operand D | **ACTIVE** — 72 changes, 36 distinct, 5 distinct at runtime. |
+
+`$7E:0114` is also live (79 changes, used as a scratch high byte at
+`bank03_code.asm:6340`) and sits immediately before this block.
+
+> [!IMPORTANT]
+> **Direct-page caveat, resolved for this block.** The map's general warning is
+> that DP-relative accesses only resolve correctly when the writing routine runs
+> with `D = 0`. These four words are the exception: their consumer runs with
+> `D = $0100`, which is why the direct-page offsets `$16`–`$1C` land at
+> `$0116`–`$011C`. Do not assume `D = 0` for this group.
+
 ## Track Projection & HDMA Buffers ($7E:2000–$7F:FFFF)
 
 > Measured: `$2000–$3FFF` (peak 5,523 writes/byte) and `$4000–$7FFF` (peak
