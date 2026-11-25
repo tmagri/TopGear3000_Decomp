@@ -429,8 +429,82 @@ static int opcode_oracle (const char *cmds_path, const char *out_path,
 	return 0;
 }
 
+/* ---------------------- check mode ---------------------- */
+
+/* Replay a recorded I/O trace and compare every HLE read byte with the byte the
+ * reimplementation must accommodate: peak output-buffer use and the longest
+ * run of writes with no intervening read. */
+static int run_check (const char *trace_path)
+{
+	FILE *f = fopen(trace_path, "r");
+	if (!f) { fprintf(stderr, "cannot open %s\n", trace_path); return 1; }
+
+	dsp4_reset();
+
+	char line[1024];
+	unsigned long long reads = 0, bad = 0, writes = 0;
+	uint32 max_out = 0;
+	unsigned long run = 0, max_run = 0, max_run_frame = 0;
+	unsigned long first_bad_frame = 0;
+	unsigned long bad_by_cmd[0x20] = {0};
+
+	while (fgets(line, sizeof(line), f))
+	{
+		if (line[0] != 'E') continue;
+		unsigned long frame;
+		char dir;
+		unsigned int addr, value;
+		if (sscanf(line, "E %lu %c %x %x", &frame, &dir, &addr, &value) != 4)
+			continue;
+		if (addr != 0x308000 && addr != 0x308001) continue;
+
+		if (dir == 'W')
+		{
+			dsp4_write((uint8) value);
+			writes++;
+			if (getenv("DUMP_FRAME") && frame == strtoul(getenv("DUMP_FRAME"),0,10))
+				printf("W %02X        [cmd %X L%d in %u/%u]\n", value, DSP4.command, DSP4.Logic, DSP4.in_index, DSP4.in_count);
+			if (++run > max_run) { max_run = run; max_run_frame = frame; }
+		}
+		else
+		{
+			uint32 oi = DSP4.out_index, oc = DSP4.out_count;
+			uint8 got = dsp4_read();
+			reads++;
+			if (getenv("DUMP_FRAME") && frame == strtoul(getenv("DUMP_FRAME"),0,10))
+				printf("R %02X hle=%02X  [cmd %X L%d out %u/%u]\n", value, got, DSP4.command, DSP4.Logic, oi, oc);
+			run = 0;
+			if (got != (uint8) value)
+			{
+				if (getenv("CHECK_OP") ? (int)strtol(getenv("CHECK_OP"),0,16) == DSP4.command && bad_by_cmd[DSP4.command & 0x1F] < 12 : bad < 10)
+					printf("  frame %lu: read %06X HLE=%02X real=%02X  (cmd %04X, out %u/%u)\n",
+					       frame, addr, got, value, DSP4.command, DSP4.out_index, DSP4.out_count);
+				if (!bad) first_bad_frame = frame;
+				bad_by_cmd[DSP4.command & 0x1F]++;
+				bad++;
+			}
+		}
+		if (DSP4.out_count > max_out) max_out = DSP4.out_count;
+	}
+	fclose(f);
+
+	printf("trace %s: %llu writes, %llu reads\n", trace_path, writes, reads);
+	printf("  read bytes differing HLE vs real: %llu", bad);
+	if (bad) printf(" (first at frame %lu)", first_bad_frame);
+	printf("\n");
+	for (int c = 0; c < 0x20; c++)
+		if (bad_by_cmd[c]) printf("    OP%02X: %lu bytes\n", c, bad_by_cmd[c]);
+	printf("  peak output buffer: %u bytes\n", max_out);
+	printf("  longest write run without a read: %lu bytes (frame %lu)\n",
+	       max_run, max_run_frame);
+	return bad ? 2 : 0;
+}
+
 int main (int argc, char **argv)
 {
+	if (argc == 3 && !strcmp(argv[1], "check"))
+		return run_check(argv[2]);
+
 	if (argc == 3 && !strcmp(argv[1], "gen"))
 		return gen_vectors(argv[2]);
 
