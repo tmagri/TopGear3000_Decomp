@@ -15,9 +15,21 @@ The game communicates through a single word-wide register with long addressing:
 |---|---|---|---|
 | `$30:$8000` | SNES → DSP-4 (write) | 16-bit word | Appends 2 bytes to the command stream |
 | `$30:$8000` | DSP-4 → SNES (read)  | 16-bit word | Pops 2 bytes from the result queue |
+| `$30:$C000` | DSP-4 → SNES (read)  | 8-bit | **Status**: fixed `$80` ("ready") |
 
-There is no polled status register in the game code — between parameter writes
-and result reads the game executes `NOP NOP` and expects the result to be ready.
+The window is split by `DSP4_BOUNDARY = 0x4000`: offsets below it are the data
+register, offsets at or above it return `$80`. So `$C000` is a status port whose
+bit 7 is always set.
+
+`LDA $C000 : BPL` appears **53** times in the ROM as a handshake before a DSP-4
+exchange. Because the byte is always `$80`, none of those branches are ever
+taken — the loops execute once and fall through. The handshake always succeeds;
+it never waits. A reimplementation must return `$80` at `$30:$C000` or the game
+hangs at those sites.
+
+Most individual routines then use `NOP NOP` rather than the status port before
+reading a result (140 of 1,478 write sites), so the chip is expected to answer
+within a couple of cycles.
 
 ## Communication Protocol
 

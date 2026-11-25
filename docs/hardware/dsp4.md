@@ -89,7 +89,7 @@ reads pop the result queue. Verified example — the game's **OP00 multiply**:
     STA.l $308000               ; multiplier (ASL: 1.15.0 -> 1.15.16 convention)
     LDA $1C
     STA.l $308000               ; multiplicand
-    NOP : NOP                   ; settle time (no status polling)
+    NOP : NOP                   ; settle time (this path polls no status)
     LDA.l $308000               ; product low word
     LDA.l $308000               ; product high word
 ```

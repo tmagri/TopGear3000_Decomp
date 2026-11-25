@@ -295,8 +295,21 @@ stream and one load pops a 16-bit result word:
 
 Do not assume every command word arrives as two separate byte writes — a shim
 that only hooks the long form will mis-segment the stream for most of a race.
-See `docs/hardware/dsp4.md` §6D. There is no polled status
-register — the game just executes `NOP NOP` between writes and reads.
+See `docs/hardware/dsp4.md` §6D.
+
+**Status handshake.** There *is* a status port at `$30:$C000`. The window is
+split by `DSP4_BOUNDARY = 0x4000`: offsets below it are the data register, and
+offsets at or above it read back a fixed `$80`. So `LDA $C000` with `DB = $30`
+returns `$80` — bit 7 set, "ready".
+
+The ROM has **53** `LDA $C000 : BPL` spin loops (e.g. `$02:DEDF`, `$02:DF11`,
+`$02:DF2F`, `$03:D006`, `$05:A68E`). Because the byte is always `$80`, none of
+those branches are ever taken: the loops fall through on the first test. They are
+a handshake that always succeeds, **not** a wait. A shim must return `$80` there
+or the game hangs at those sites.
+
+Separately, 140 of the 1,478 DSP-4 write sites do follow a write with `NOP NOP`
+before reading, so the chip is expected to answer within a couple of cycles.
 
 ### DSP-4 Commands (verified against Snes9x HLE)
 
@@ -328,7 +341,7 @@ LDA $18 : ASL
 STA.l $308000       ; multiplier (ASL converts 1.15.0 -> 1.15.16)
 LDA $1C
 STA.l $308000       ; multiplicand
-NOP : NOP           ; settle (no status polling!)
+NOP : NOP           ; settle (this path polls no status)
 LDA.l $308000       ; product low word
 LDA.l $308000       ; product high word
 ```
