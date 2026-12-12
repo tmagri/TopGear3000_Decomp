@@ -45,7 +45,12 @@ local DSP4_LO = 0x308000
 local DSP4_HI = 0x308001
 
 local CHUNK = 20000                             -- lines per disk flush
-local MAX_EVENTS = 4000000                      -- hard cap
+-- Hard cap on recorded events. Past it the stream is TRUNCATED and the file
+-- ends with a `# TRUNCATED` trailer, so no reader can take a partial stream
+-- for a complete one. The 2-player demo race makes ~2,900 events per frame,
+-- so the default 4,000,000 covers only ~1,400 frames of it: raise it with
+-- TG_DSP4_MAX when recording the attract demo (about 22 bytes per event).
+local MAX_EVENTS = tonumber(os.getenv("TG_DSP4_MAX") or "4000000")
 
 local buf = {}
 local buf_n = 0
@@ -53,6 +58,7 @@ local fh = nil
 local frame = 0
 local n_write, n_read, n_state = 0, 0, 0
 local closed = false
+local cap_frame = nil                           -- frame at which the cap was hit
 
 local function flush()
   if fh and buf_n > 0 then
@@ -76,7 +82,14 @@ end
 
 local function record(dir, addr, value)
   if closed then return end
-  if n_write + n_read > MAX_EVENTS then return end
+  if n_write + n_read > MAX_EVENTS then
+    if not cap_frame then
+      cap_frame = frame
+      print(string.format("[dsp4] TRUNCATED: cap of %d events reached at frame %d; later frames are NOT recorded",
+                          MAX_EVENTS, frame))
+    end
+    return
+  end
   local line
   if n_write + n_read <= M.state_events then
     n_state = n_state + 1
@@ -132,10 +145,20 @@ function M.on_end(f)
   if not M.out_path or closed then return end
   frame = f
   flush()
+  if cap_frame then
+    fh:write(string.format("# TRUNCATED: cap of %d events reached at frame %d; frames after it are NOT recorded\n",
+                           MAX_EVENTS, cap_frame))
+  else
+    fh:write(string.format("# complete: %d frames\n", f))
+  end
   fh:close()
   closed = true
   print(string.format("[dsp4] wrote %s  %d events (%d writes, %d reads, %d with state)",
                       M.out_path, n_write + n_read, n_write, n_read, n_state))
+  if cap_frame then
+    print(string.format("[dsp4] WARNING: %s is a TRUNCATED stream (stopped at frame %d)",
+                        M.out_path, cap_frame))
+  end
 end
 
 return M

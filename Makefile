@@ -9,6 +9,8 @@ PYTHON  ?= python3
 SHA1    ?= sha1sum
 CXX     ?= c++
 CXXFLAGS ?= -O2 -Wall
+# Mesen 2 for the emulator gates (override with MESEN=/path/to/Mesen).
+MESEN   ?= $(HOME)/Tools/Mesen2/Mesen.app/Contents/MacOS/Mesen
 
 # --- Paths ---
 SRC_DIR   := src/asm
