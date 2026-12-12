@@ -44,3 +44,6 @@ package-lock.json
 
 # --- CDL logs (can contain ROM data patterns) ---
 *.cdl
+.done
+=
+stz

@@ -20,6 +20,7 @@ This document is the primary reference for **local AI models** (Ollama, LM Studi
 - [Memory Map for Agents](#memory-map-for-agents)
 - [DSP-4 Protocol for Agents](#dsp-4-protocol-for-agents)
 - [Agent Workflow: Game Analysis](#agent-workflow-game-analysis)
+  - [Simple Trace Runner CLI (For All Agents & Models)](#simple-trace-runner-cli-for-all-agents--models)
 - [Local Model Configuration](#local-model-configuration)
 - [Known RAM Addresses](#known-ram-addresses)
 - [Glossary](#glossary)

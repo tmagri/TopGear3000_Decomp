@@ -476,7 +476,13 @@ static int run_check (const char *trace_path)
 			run = 0;
 			if (got != (uint8) value)
 			{
-				if (getenv("CHECK_OP") ? (int)strtol(getenv("CHECK_OP"),0,16) == DSP4.command && bad_by_cmd[DSP4.command & 0x1F] < 12 : bad < 10)
+				int cap = 10;
+				if (getenv("CHECK_OP"))
+				{
+					const char *c = getenv("CHECK_REPORT_CAP");
+					cap = c ? (int)strtol(c, 0, 10) : 12;
+				}
+				if (getenv("CHECK_OP") ? (int)strtol(getenv("CHECK_OP"),0,16) == DSP4.command && bad_by_cmd[DSP4.command & 0x1F] < cap : bad < cap)
 					printf("  frame %lu: read %06X HLE=%02X real=%02X  (cmd %04X, out %u/%u)\n",
 					       frame, addr, got, value, DSP4.command, DSP4.out_index, DSP4.out_count);
 				if (!bad) first_bad_frame = frame;
