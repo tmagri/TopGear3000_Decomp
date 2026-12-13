@@ -30,9 +30,23 @@ ACTIVE   $000144-$000145    Text/UI draw cursor       31 00-FE     attract=15309
 ACTIVE   $000196-$000197    Sound driver command buffer parameter    61 00-FF     attract=73, menus_race=225, race=716, shop=699, twoplayer=8799, championship=16
 ACTIVE   $000198-$000199    APU communication queue write pointer    21 00-FA     attract=34, menus_race=28, race=28, shop=22, twoplayer=18, championship=11
 ACTIVE   $00019A-$00019B    APU communication queue status flag    34 00-C0     attract=579, menus_race=482, race=482, shop=385, twoplayer=298, championship=191
-ACTIVE   $000200-$0003FF    PPU OAM buffer (DMA'd to $2104)   257 00-FF     attract=26123, menus_race=25722, race=25931, shop=54129, twoplayer=32540, championship=43896
+ACTIVE   $000200-$000367    Player structs (P1=$0200, P3=$0262, P2=$02B3, P4=$0315; P1/P2 stride $B3, bank02_code.asm:2516-2568, bank03_code.asm:5078-5113)   257 00-FF     attract=26123, menus_race=25722, race=25931, shop=54129, twoplayer=32540, championship=43896
 ACTIVE   $00036E-$00038F    Menu option table / string dispatch offsets     1 00-59     attract=10, menus_race=8, race=8, shop=6, twoplayer=3, championship=2
 ACTIVE   $000393-$0003B0    Player configuration attribute array     3 00-80     attract=10, menus_race=8, race=8, shop=6, twoplayer=3, championship=2
+ACTIVE   $00020E-$00020F    P1_SPEED_FRAC (+$0E in P1 struct)   199 00-FE     attract=2597, menus_race=49, race=443, shop=441, twoplayer=2799, championship=2
+ACTIVE   $000210-$000211    P1_SPEED (+$10 in P1 struct; P2 at $02C3)   140 00-81     attract=2601, menus_race=52, race=446, shop=443, twoplayer=2800, championship=2
+ACTIVE   $000216-$000219    P1_RPM_ACC (+$16..+$19; P2 at $02C9)   204 00-FF     attract=20722, menus_race=378, race=6398, shop=6395, twoplayer=32533, championship=2
+ACTIVE   $00021F-$000220    P1_GEAR (+$1F in P1 struct; P2 at $02D2)     6 00-03     attract=18, menus_race=12, race=13, shop=10, twoplayer=5, championship=2
+ACTIVE   $000225-$000228    P1_TRACK_POS / checkpoint segment (+$25..+$28; P2 at $02D8)   216 00-FF     attract=5064, menus_race=407, race=1146, shop=1135, twoplayer=2963, championship=2
+ACTIVE   $00022B-$00022C    P1_GEAR_RATIO (+$2B; P2 at $02DE)    10 00-E1     attract=2778, menus_race=301, race=679, shop=674, twoplayer=2929, championship=2
+ACTIVE   $000233-$000234    P1_RANK / race position (+$33; P2 at $02E6)    10 00-43     attract=2830, menus_race=446, race=825, shop=818, twoplayer=3062, championship=2
+ACTIVE   $000235-$000236    P1_LAP (+$35; P2 at $02E8)     6 00-FF     attract=15, menus_race=9, race=10, shop=7, twoplayer=5, championship=2
+ACTIVE   $00023E-$00023F    P1_CAM_POS (+$3E; P2 at $02F1)   216 00-FF     attract=2294, menus_race=110, race=466, shop=459, twoplayer=35, championship=2
+ACTIVE   $000240-$000241    P1_DISTANCE (+$40; P2 at $02F3)   208 00-FC     attract=2279, menus_race=73, race=455, shop=452, twoplayer=5, championship=2
+ACTIVE   $000244-$000245    P1_CAR_FLAGS (+$44; P2 at $02F7)    23 00-7A     attract=5115, menus_race=561, race=1139, shop=1133, twoplayer=2932, championship=2
+ACTIVE   $00024E            P1_NITRO_COUNT (+$4E; P2 at $0301)     3 00-04     attract=13, menus_race=9, race=9, shop=6, twoplayer=5, championship=2
+ACTIVE   $000256-$000259    P1_FUEL_HEALTH (+$56 frac, +$58 integer; P2 at $0309/$030B)   202 00-FF     attract=2803, menus_race=51, race=474, shop=472, twoplayer=4, championship=2
+ACTIVE   $00025C-$00025D    P1_ARMOR_LEVEL (+$5C; P2 at $030F)     3 00-04     attract=11, menus_race=10, race=10, shop=8, twoplayer=4, championship=2
 ACTIVE   $001FBE-$001FD2    Shop/overlay draw staging     0 00-FD     attract=84448, menus_race=55041, race=85679, shop=1005911, twoplayer=15779, championship=1021861
 ACTIVE   $000116-$000117    OP11 operand A (horizontal mapping word 1)   188 00-FF     attract=591752, menus_race=72605, race=262264, shop=258328, twoplayer=983133, championship=239
 ACTIVE   $000118-$000119    OP11 operand B           163 00-FF     attract=323775, menus_race=326023, race=164493, shop=161293, twoplayer=451761, championship=31323

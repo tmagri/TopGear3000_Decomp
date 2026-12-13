@@ -81,9 +81,30 @@ relative to page 0 — which is what the snapshot data measures.
 
 | Address | Size | Description | Measured |
 |---|---|---|---|
-| `$7E:0200`–`$03FF` | 512B | PPU OAM buffer (DMA'd to `$2104`) | **ACTIVE** — 25.7K–32.5K writes; full byte range. |
+| `$7E:0200`–`$0367` | 360B | Player structs (`P1=$0200`, `P3=$0262`, `P2=$02B3`, `P4=$0315`; P1/P2 stride `$B3`, `bank02_code.asm:2517-2568`, `bank03_code.asm:5079-5113`) | **ACTIVE** — formerly misattributed as PPU OAM; contains speed, lap, checkpoint/progress, rank, gear, fuel/health, and nitro per player (see table below). Real OAM mirror is at `$7E:19B6` / `$7E:1BD6` (`bank05_code.asm:2126-2140`). |
 | `$7E:036E`–`$038F` | 34B | Menu option table / string dispatch offsets | **ACTIVE** — 3–10 writes. |
 | `$7E:0393`–`$03B0` | 30B | Player configuration attribute array | **ACTIVE** — 3–10 writes; only touched at init in these recordings. |
+
+### Player Physics, Progression & HUD State (inside `$7E:0200`–`$0367` & `$7E:003E`–`$0068`)
+
+Verified by disassembly (`bank02_code.asm`, `bank03_code.asm`, `bank05_code.asm`) and `race.wram.gz` / `twoplayer.wram.gz` 30-frame snapshots. `D = $0200` for P1, `D = $02B3` for P2 (`+$B3`), `D = $0262` for P3, `D = $0315` for P4 during physics (`$03:E28C`).
+
+| Address | Size | Name / Role | Measured |
+|---|---|---|---|
+| `$7E:020E` | 2B | `P1_SPEED_FRAC` (`+$0E` in P1 struct) | **ACTIVE** — 16-bit fractional speed accumulator paired with `$7E:0210` (`bank03_code.asm:6223-6245`). `race` w=443, `twoplayer` w=2,799. |
+| `$7E:0210` | 2B | `P1_SPEED` (`+$10` in P1 struct; P2 at `$02C3`) | **ACTIVE** — integer longitudinal speed (`0000`→`0075` in race), scaled by 8 via `OP00` (`$02:B543`, `$02:9C83`) to draw the HUD speedometer (`$00:003E`/`$0040` RPM/speed digits, `bank02_code.asm:2712-2773`). |
+| `$7E:0216`–`$0219` | 4B | `P1_RPM_ACC` (`+$16`..`+$19`; P2 at `$02C9`) | **ACTIVE** — 32-bit speed/RPM integration accumulator (`bank03_code.asm:6356-6431`), drained when decelerating/braking (`$03:ECAC`). `race` w=6,398, `twoplayer` w=32,533. |
+| `$7E:021F` | 2B | `P1_GEAR` (`+$1F` in P1 struct; P2 at `$02D2`) | **ACTIVE** — current transmission gear (`00`→`03` in `race`, `00`→`04` in `twoplayer`), indexes `OP00` gear ratios at `$03:E2EB` (`bank03_code.asm:5123`) and shifts `0→1→2→3` in step with `$022B`. |
+| `$7E:0225`–`$0228` | 4B | `P1_TRACK_POS` / checkpoint segment (`+$25`..`+$28`; P2 at `$02D8`) | **ACTIVE** — 32-bit track progress / segment index (`$25..$26` sub-segment, `$27..$28` wrapped checkpoint/segment counter, `$03:F9D1`), compared against `$7E:1F06` lap length (`$03:F9DE`) and used by `loc_b02_9B62` (`bank02_code.asm:2570-2611`) to compute race rank/position. |
+| `$7E:022B` | 2B | `P1_GEAR_RATIO` (`+$2B`; P2 at `$02DE`) | **ACTIVE** — active gear torque/RPM ratio loaded from `$86:DAD9` by `loc_b03_EA9B` (`$03:E2F5`); steps `0196→043C→06E1→0987` across gears 0–3 in `race`. |
+| `$7E:0233` | 2B | `P1_RANK` / race position (`+$33`; P2 at `$02E6`) | **ACTIVE** — current race rank/position (1-based `0001`..`0014` in `twoplayer`; countdown/finish flags `$003F`..`$0043` in `race` pre-finish), written by rank comparator `loc_b02_9AF4` (`bank02_code.asm:2517-2568`). |
+| `$7E:0235` | 2B | `P1_LAP` (`+$35`; P2 at `$02E8`) | **ACTIVE** — completed lap counter (`$FFFF` on pre-start grid, `0000` on Lap 1, `0001` on Lap 2, `0002` on Lap 3 in `twoplayer`), incremented at start/finish (`$03:F9D8`) and rendered on HUD (`$05:8907`). |
+| `$7E:023E` | 2B | `P1_CAM_POS` (`+$3E`; P2 at `$02F1`) | **ACTIVE** — camera track-segment cursor chasing `$0226` (`bank02_code.asm:10213-10310`). |
+| `$7E:0240` | 2B | `P1_DISTANCE` (`+$40`; P2 at `$02F3`) | **ACTIVE** — cumulative race distance / odometer (`0000→02C7` in `race`, `0000→0983` in `twoplayer`), updated by `$02:E096` (`bank02_code.asm:10315`) and passed to HUD distance/RPM readout (`$02:9CFA`). |
+| `$7E:0244` | 2B | `P1_CAR_FLAGS` (`+$44`; P2 at `$02F7`) | **ACTIVE** — car state bitmask (`bit 0` = active/lap-started, `bit 2` = finished/AI control, `bit 4` = braking/on-track; `bank03_code.asm:7731-7748`). |
+| `$7E:024E` | 1B | `P1_NITRO_COUNT` (`+$4E`; P2 at `$0301`) | **ACTIVE** — remaining nitro charges (init `04`, decremented on nitro trigger at `$03:EB4A` and rendered as nitro icons at `$03:9BA5` / `$03:9C8D`). |
+| `$7E:0256`–`$0259` | 4B | `P1_FUEL_HEALTH` (`+$56` frac, `+$58` integer; P2 at `$0309`/`$030B`) | **ACTIVE** — 32-bit fuel / car energy (init `$0028` = 40 bars, drained during throttle `$03:F570`, refilled across pit/recharge strip `f=10920..11010` back to `$0028`, checked for low-fuel warning `< 9` at `$02:B632`). |
+| `$7E:025C` | 2B | `P1_ARMOR_LEVEL` (`+$5C`; P2 at `$030F`) | **ACTIVE** — equipped armor/engine tier copied from `$024E,X` at gear/upgrade update (`$02:A4A8`, `$03:E42A`) and drawn as armor/status bar at `$05:89F0` (`SBC $025C`). |
 
 ---
 
