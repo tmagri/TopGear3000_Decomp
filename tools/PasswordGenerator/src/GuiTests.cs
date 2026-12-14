@@ -164,10 +164,30 @@ public static class GuiTests
                 win.VerdictText);
 
             // ---- custom stage row toggles --------------------------------------
+            // Regression: CustomStage was 14 (a leftover from the phantom 13th
+            // planet) while the list only holds 14 entries, so "Custom race
+            // index" sat at 13, the row never showed, and DoGenerate fell into
+            // the planet branch — silently emitting race 42 (Kraz).
             stageCombo.SelectedIndex = MainWindow.CustomStage;
-            Check("custom stage reveals the race-index box",
-                WaitFor(() => win.GetLogicalDescendants().OfType<TextBox>()
-                                   .Any(b => b.PlaceholderText == "0-63")));
+            Check("custom stage index lands on the custom entry",
+                (stageCombo.Items[stageCombo.SelectedIndex] as string)?.StartsWith("Custom") == true,
+                stageCombo.SelectedIndex.ToString());
+            var raceRow = win.GetLogicalDescendants().OfType<StackPanel>()
+                             .First(p => p.Children.OfType<TextBlock>().Any(t => t.Text == "Race index:"));
+            Check("custom stage reveals the race-index box", raceRow.IsVisible,
+                $"IsVisible={raceRow.IsVisible}");
+
+            // End-to-end: custom race 2 must reach the password (regression for
+            // the same off-by-one — index 13 used to fall through to Kraz/race 42).
+            var raceBox = win.GetLogicalDescendants().OfType<TextBox>()
+                             .First(b => b.PlaceholderText == "0-63");
+            raceBox.Text = "2";
+            win.DoGenerate();
+            var customPw = win.PwText;
+            var customState = PasswordCodec.Parse(customPw).State;
+            Check("custom race 2 reaches the password",
+                customState.Get(FieldTable.All.First(f => f.Name == "Race")) == 2,
+                $"race={customState.Get(FieldTable.All.First(f => f.Name == "Race"))} pw={customPw}");
 
             win.Close();
         }, default).Wait();

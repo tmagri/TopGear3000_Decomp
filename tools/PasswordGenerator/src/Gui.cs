@@ -117,7 +117,7 @@ public class MainWindow : Window
         "Miram", "Subrat", "Toygeta", "Vega 5", "Naosphein", "Kraz",
     };
     internal static readonly int[] PlanetRace = { 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 };
-    internal const int CustomStage = 14;   // ComboBox index of "Custom race index"
+    internal const int CustomStage = 13;   // ComboBox index of "Custom race index" (after 12 systems)
     internal const int NewGameStage = 0;
     /// <summary>Default ComboBox selection: Planet 1 (race 0), so the generated
     /// password starts a championship at the first stage.</summary>
