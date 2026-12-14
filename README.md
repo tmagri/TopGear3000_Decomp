@@ -144,31 +144,43 @@ make verify
 
 ## Password Generator
 
-A cross-platform C# tool that generates and decodes the game's 21-character
-passwords — stage (planet/race), items (engine/gearbox/tires/armor/boost/
-weapons, player 2 too), credits, car and difficulty. The codec is a
-line-for-line port of the game's own bank `$0A` routines, verified against the
-ROM tables by a 43-check self-test battery. Values are clamped to the game's
-own legal ranges (parts LV.1–LV.6, difficulty Easy/Medium/Hard, 4 cars) so a
-password can never produce the glitched-car / cannot-accelerate state that
-out-of-range values cause. Full algorithm spec (field table,
-XOR key, checksum, the all-B password decoded, cheat keywords):
+A cross-platform C# tool that generates and decodes the game's passwords —
+stage (12 championship systems Merak→Kraz, or raw race index), **money in real
+dollars (the game shows exactly what you type)**, paint colour (1–7),
+**difficulty (Easy/Medium/Hard — carried in `$7E:03DC` bits 8–9)**, part levels
+(engine/gearbox/tires/armor/boost 0–5 = LV.1–LV.6) and the owned special items
+(Jump / Attractor / Warp / Infra-red / White out). Car model is **not** carried
+(the game asks on the car-select screen). The codec accepts **both** password
+forms: the game's own **19-character barcode** (what the screen prints) and the
+full 21-character form — they are the same bits, the 21-char form just spells
+out two always-zero pad symbols. The codec is a line-for-line port of the
+game's own bank `$0A` routines, verified against the ROM tables and the three
+published world-of-nintendo codes by a 60-check self-test battery.
+Values are clamped to the game's own legal ranges (parts LV.1–LV.6, paint
+1–7) so a password can never produce the glitched-car / cannot-accelerate
+state that out-of-range values cause. Money is stored as thousands-of-dollars
+under a 16-bit XOR key word (`$ABDF`) and displayed ×1000 — so typing 5000000
+gives exactly $5,000,000 in the shop (proven against six in-game readings).
+Full algorithm spec
+(field table, XOR key, checksum, the all-B password decoded, cheat keywords):
 [docs/game_systems/password_system.md](docs/game_systems/password_system.md).
 
 ```bash
-make password        # build + self-test (43 checks) + cheat list
-make password-guitest  # headless Avalonia GUI test (18 checks)
+make password        # build + self-test (60 checks) + cheat list
+make password-guitest  # headless Avalonia GUI test (22 checks)
 
-# Generate: planet 5, 6000 credits, max parts, all weapons
-make password-gen ARGS="--planet 5 --credits 6000 --engine 5 --gearbox 5 \
-     --tires 5 --armor 5 --boost --weapons all --car 3 --diff 2"
+# Generate: system 5, $6,000,000, max parts, all owned items
+make password-gen ARGS="--planet 5 --credits 6000000 --engine 5 --gearbox 5 \
+     --tires 5 --armor 5 --boost 5 --paint 4 --owned all --diff 2"
 
-# Decode any password (also prints the secret keywords when given one)
+# Decode any password — 19-char game barcode or 21-char full form
+# (also prints the secret keywords when given one)
 dotnet run --project tools/PasswordGenerator -- decode "BBBB BBBB BBBB BBBB BBBB B"
+dotnet run --project tools/PasswordGenerator -- decode "0MDW 3FJ6 R3ZT MR16 L58"
 
-# Open the GUI — stage picker, part levels, equipment checkboxes, green/red
-# checksum verdict, cheat list. Defaults are playable: planet 1, all parts at
-# level 1, 0 credits, nothing unlocked.
+# Open the GUI — system picker, difficulty picker, part levels (incl. Boost),
+# paint colours 1-7, owned-item checkboxes, green/red checksum verdict, cheat
+# list. Defaults are playable: Merak (system 1), Easy, stock parts, $0.
 make password-gui
 
 # Single self-contained binary (no .NET install needed on the target)
@@ -182,9 +194,11 @@ The published Mac app lands at
 — double-clickable, dark-themed, checkered-flag icon. VS Code: **Terminal ▸
 Run Task…** for one-click build/test/GUI/publish of the tool.
 
-`gen` takes `--planet 1-12`, `--race` (raw `$7E:0444` index), `--credits 0-8191`,
-`--engine/--gearbox/--tires/--armor 0-7`, `--boost`, `--weapons 0-31|all|none`,
-`--car 0-7`, `--diff 0-7`, and the same with a `--p2-` prefix for player 2.
+`gen` takes `--planet 1-12`, `--race 0-46` (raw `$7E:0444` index),
+`--credits 0-8191000` (real dollars),
+`--diff 0-2` (Easy/Medium/Hard), `--engine/--gearbox/--tires/--armor/--boost 0-5`,
+`--paint 1-7`, `--owned 0-31|all|none` (bit0 Jump, 1 Attractor, 2 Warp, 3
+Infra-red, 4 White out), and the same with a `--p2-` prefix for player 2.
 It also runs as an MCP stdio server (`dotnet run --project
 tools/PasswordGenerator -- mcp`; tools `tg3k_generate`, `tg3k_decode`,
 `tg3k_cheats`).

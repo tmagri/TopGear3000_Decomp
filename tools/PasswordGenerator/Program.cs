@@ -1,7 +1,7 @@
 // Program.cs - Top Gear 3000 password generator CLI.
 //
 //   Tg3kPassword gen [--planet N] [--credits N] [--engine N] [--gearbox N] [--tires N] [--armor N]
-//                         [--boost] [--weapons N|all] [--p2 ...same...] [--race N] [--car N] [--diff N]
+//                         [--boost N] [--owned N|all] [--p2 ...same...] [--race N]
 //   Tg3kPassword decode <password>
 //   Tg3kPassword selftest
 //   Tg3kPassword mcp
@@ -82,28 +82,34 @@ public static class Program
         Console.WriteLine("  mcp                        run as an MCP stdio server (tools: tg3k_generate, tg3k_decode)");
         Console.WriteLine();
         Console.WriteLine("gen options (each accepts p1- prefix; p2- prefix sets player 2):");
-        Console.WriteLine("  --planet N      1-13 planet (1-13, mapped to the race index the game uses)");
+        Console.WriteLine("  --planet N      1-12 system (Merak..Kraz; first race of that system)");
         Console.WriteLine("  --race N        raw race/progress index 0-63 written to $7E:0444");
-        Console.WriteLine("  --credits N     credits 0-8191 (the password stores money mod 8192)");
+        Console.WriteLine("  --credits N     money in real dollars 0-8,191,000 (stored as thousands;");
+        Console.WriteLine("                  the game displays exactly what you type)");
         Console.WriteLine("  --engine N      engine level 0-5      --gearbox N   0-5 (LV.1-LV.6)");
         Console.WriteLine("  --tires N       tires level 0-5       --armor N     0-5");
-        Console.WriteLine("  --boost         equip boost           --weapons N   bitmask (or 'all')");
-        Console.WriteLine("  --car N         car 0-3 (CHEETAH/DEMON/PHANTOM/PEGASUS)");
-        Console.WriteLine("  --diff N        difficulty 0-2 (EASY/MEDIUM/HARD)");
+        Console.WriteLine("  --boost N       boost level 0-5 (LV.1-LV.6; 6-7 = 'unknown' in game)");
+        Console.WriteLine("  --paint N       paint colour 1-7");
+        Console.WriteLine("  --owned N       owned items bitmask (or 'all'/'none'): bit0 Jump, 1 Attractor,");
+        Console.WriteLine("                  2 Warp, 3 Infra-red, 4 White out — the shop menu's own order");
+        Console.WriteLine("  --diff N        difficulty 0-2 = Easy/Medium/Hard ($7E:03DC bits 8-9 -");
+        Console.WriteLine("                  it IS carried by the password; proven against published codes)");
         Console.WriteLine("  --mode N        raw $7E:03DC bits 0-9 (overrides --planet's mode bits)");
-        Console.WriteLine("  --p2-diff N     P2 difficulty 0-2 (the game copies P1's at 2P race start)");
+        Console.WriteLine("  (car model is not carried by the password - the game asks on the");
+        Console.WriteLine("   car-select screen; $0392 stores paint)");
         Console.WriteLine();
         Console.WriteLine("Examples:");
-        Console.WriteLine("  Tg3kPassword gen --planet 5 --credits 6000 --engine 5 --gearbox 4 --tires 3 --armor 2 --boost --weapons all");
+        Console.WriteLine("  Tg3kPassword gen --planet 5 --credits 6000000 --engine 5 --gearbox 4 --tires 3 --armor 2 --boost 3 --paint 4 --owned all");
         Console.WriteLine("  Tg3kPassword decode \"BBBB BBBB BBBB BBBB BBBB B\"");
+        Console.WriteLine("  Tg3kPassword decode \"0MDW 3FJ6 R3ZT MR16 L58\"  (the game's 19-char barcode form)");
     }
 
     // ---- gen ---------------------------------------------------------------
     static int CliGen(string[] a)
     {
         var st = new GameState();
-        int? race = null, mode = null;
-        string? weapons = null, p2weapons = null;
+        int? race = null, mode = null, diff = null;
+        string? owned = null, p2owned = null;
 
         for (int i = 0; i < a.Length; i++)
         {
@@ -114,80 +120,129 @@ public static class Program
             {
                 case "--planet":   race ??= PlanetToRace(Val()); break;
                 case "--race":     race = Val(); break;
-                case "--credits":  st.SetInput(F("P1Credits"), Val()); break;
+                case "--credits":  st.SetInput(F("P1Credits"), GameLimits.MoneyToCredits(Val())); break;
                 case "--engine":   st.SetInput(F("P1Engine"), Val()); break;
                 case "--gearbox":  st.SetInput(F("P1Gearbox"), Val()); break;
                 case "--tires":    st.SetInput(F("P1Tires"), Val()); break;
                 case "--armor":    st.SetInput(F("P1Armor"), Val()); break;
-                case "--boost":    st.Set(F("P1Boost"), 1); break;
-                case "--weapons":  weapons = a[++i]; break;
-                case "--car":      st.SetInput(F("P1CarModel"), Val()); break;
-                case "--diff":     st.SetInput(F("P1Difficulty"), Val()); break;
+                case "--boost":    st.SetInput(F("P1Boost"), Val()); break;
+                case "--paint":    st.SetInput(F("P1Paint"), Val() - 1); break;   // user-facing 1-7, stored 0-6
+                case "--owned":    owned = a[++i]; break;
+                case "--diff":     diff = Val(); break;
                 case "--mode":     mode = Val(); break;
 
-                case "--p2-credits":  st.SetInput(F("P2Credits"), Val()); break;
+                case "--p2-credits":  st.SetInput(F("P2Credits"), GameLimits.MoneyToCredits(Val())); break;
                 case "--p2-engine":   st.SetInput(F("P2Engine"), Val()); break;
                 case "--p2-gearbox":  st.SetInput(F("P2Gearbox"), Val()); break;
                 case "--p2-tires":    st.SetInput(F("P2Tires"), Val()); break;
                 case "--p2-armor":    st.SetInput(F("P2Armor"), Val()); break;
-                case "--p2-boost":    st.Set(F("P2Boost"), 1); break;
-                case "--p2-weapons":  p2weapons = a[++i]; break;
-                case "--p2-car":      st.SetInput(F("P2CarModel"), Val()); break;
-                case "--p2-diff":     st.SetInput(F("P2Difficulty"), Val()); break;
+                case "--p2-boost":    st.SetInput(F("P2Boost"), Val()); break;
+                case "--p2-paint":    st.SetInput(F("P2Paint"), Val() - 1); break;
+                case "--p2-owned":    p2owned = a[++i]; break;
                 default: throw new FormatException("unknown option " + k);
             }
         }
 
         if (race.HasValue) st.Set(F("Race"), race.Value);
+        if (diff.HasValue) st.SetInput(F("Difficulty"), diff.Value);
         if (mode.HasValue) SetMode(st, mode.Value);
-        else if (race.HasValue && (GetMode(st) & 0x0300) == 0) SetMode(st, 0x0300);   // championship-in-progress bits
 
-        ApplyWeapons(st, "P1", weapons);
-        ApplyWeapons(st, "P2", p2weapons);
+        ApplyOwnedFromSpec(st, P1Owned, owned);
+        ApplyOwnedFromSpec(st, P2Owned, p2owned);
 
         string pw = PasswordCodec.Generate(st);
         Console.WriteLine(pw);
+        Console.WriteLine("game barcode (19): " + PasswordCodec.GenerateMinimal(st));
         PrintState(st, pw);
         return 0;
     }
 
     static Field F(string name) => FieldTable.All.First(f => f.Name == name);
 
-    static int GetMode(GameState st) => (st.Get(F("ModeFlag0")) << 0) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("ModeFlag8")) << 8);
+    internal static readonly string[] DifficultyNames = { "Easy", "Medium", "Hard" };
+
+    /// <summary>The 12 championship systems, in the ROM's own order: the name
+    /// pointer table at $06:CEA7 points at $06:D054(MERAK)..$06:D0A2(KRAZ) and
+    /// the race→system table at $04:A240 starts a new group exactly at races
+    /// 0,3,7,11,15,20,24,28,32,35,39,42 (47 races total, 0-46). Proven in game:
+    /// race 24 shows SYSTEM MIRAM, race 42 KRAZ, race 3 ZOSMAR.</summary>
+    internal static readonly string[] SystemNames =
+    {
+        "Merak", "Zosmar", "Sarin", "Alderam", "Kajam", "Lesath",
+        "Miram", "Subrat", "Toygeta", "Vega 5", "Naosphein", "Kraz",
+    };
+
+    static int GetMode(GameState st) => (st.Get(F("ModeFlag0")) << 0) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8);
 
     static void SetMode(GameState st, int mode)
     {
         st.Set(F("ModeFlag0"), mode & 1);
         st.Set(F("ModeFlag5"), (mode >> 5) & 1);
-        st.Set(F("ModeFlag8"), (mode >> 8) & 3);
+        st.Set(F("Difficulty"), (mode >> 8) & 3);
     }
 
-    /// <summary>
-    /// Map a 1-based planet (1..13) to the race index the game writes to
-    /// $7E:0444. Values are the ones the game's own planet-warp cheats use
-    /// ($0A:BDEA..$0A:BE1F): 0,3,7,11,15,20,24,28,32,35,39,42 (12 entries).
-    /// Planet 13 is the value the all-B password decodes to (1) — see docs.
-    /// </summary>
-    static int PlanetToRace(int planet)
+    /// <summary>Map a 1-based system (1..12) to the race index its first race
+    /// carries in $7E:0444 — the group starts in the race→system table
+    /// $04:A240, identical to the values the planet-warp cheats write.</summary>
+    internal static int PlanetToRace(int planet)
     {
-        int[] warp = { 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 };
-        if (planet < 1 || planet > warp.Length)
-            throw new FormatException($"planet must be 1-{warp.Length}");
-        return warp[planet - 1];
+        if (planet < 1 || planet > SystemNames.Length)
+            throw new FormatException($"planet must be 1-{SystemNames.Length}");
+        int[] starts = { 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 };
+        return starts[planet - 1];
     }
 
-    internal static void ApplyWeapons(GameState st, string p, string? spec)
+    /// <summary>Name of the system a race index belongs to ($04:A240 groups),
+    /// or null past the last race (47 entries, 0-46).</summary>
+    internal static string? SystemOfRace(int race)
+    {
+        if (race < 0 || race > 46) return null;
+        int[] starts = { 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 };
+        int sys = 0;
+        for (int i = 0; i < starts.Length; i++)
+            if (race >= starts[i]) sys = i;
+        return SystemNames[sys];
+    }
+
+    static void ApplyOwnedFromSpec(GameState st, string[] fields, string? spec)
     {
         if (spec == null) return;
-        var slots = FieldTable.All.Where(f => f.Name.StartsWith(p + "Weapon", StringComparison.Ordinal))
-                                  .OrderBy(f => f.Name).ToArray();
         int mask = spec.Equals("all", StringComparison.OrdinalIgnoreCase) ? 0x1F
                  : spec.Equals("none", StringComparison.OrdinalIgnoreCase) ? 0
                  : int.Parse(spec, CultureInfo.InvariantCulture);
-        int max = (1 << slots.Length) - 1;
-        if (mask < 0 || mask > max) throw new FormatException($"weapons must be 0-{max} or all/none");
-        for (int b = 0; b < slots.Length; b++)
-            st.Set(slots[b], (mask >> b) & 1);
+        ApplyOwned(st, fields, mask);
+    }
+
+    // Owned-item fields in mask-bit order (ROM table order). P1Unused/P2Unused
+    // are the ROM field table's duplicated $039B/$03CA entries — they share
+    // Infra-red's storage bit and are never set directly.
+    internal static readonly string[] P1Owned = { "P1Jump", "P1Attract", "P1Warp", "P1Infra", "P1White" };
+    internal static readonly string[] P2Owned = { "P2Jump", "P2Attract", "P2Warp", "P2Infra", "P2White" };
+
+    /// <summary>Set the owned-item bits from a 5-bit mask: bit0 Jump, 1 Attractor,
+    /// 2 Warp, 3 Infra-red, 4 White out (the shop menu's own order, $00:B371).</summary>
+    internal static void ApplyOwned(GameState st, string[] fields, int mask)
+    {
+        if (mask < 0 || mask > 0x1F) throw new FormatException($"owned items must be 0-31 or all/none");
+        for (int b = 0; b < fields.Length; b++)
+            st.Set(F(fields[b]), (mask >> b) & 1);
+    }
+
+    internal static int OwnedMask(GameState st, string[] fields)
+    {
+        int m = 0;
+        for (int b = 0; b < fields.Length; b++)
+            if (st.Get(F(fields[b])) != 0) m |= 1 << b;
+        return m;
+    }
+
+    internal static string OwnedNames(int mask)
+    {
+        string[] names = { "Jump", "Attractor", "Warp", "Infra-red", "White out" };
+        var owned = new List<string>();
+        for (int b = 0; b < names.Length; b++)
+            if (((mask >> b) & 1) != 0) owned.Add(names[b]);
+        return owned.Count == 0 ? "none" : string.Join(", ", owned);
     }
 
     // ---- decode ------------------------------------------------------------
@@ -203,6 +258,7 @@ public static class Program
 
         var p = PasswordCodec.Parse(pw);
         Console.WriteLine("Password        : " + PasswordCodec.Format(p.Symbols));
+        Console.WriteLine("Game barcode    : " + PasswordCodec.FormatMinimal(p.Symbols) + "  (19-char form the game's screen prints)");
         Console.WriteLine($"Checksum        : stored ${p.StoredChecksum:X3}  computed ${p.ComputedChecksum:X3}  -> {(p.ChecksumMatches ? "VALID" : "INVALID (game would reject)")}");
         Console.WriteLine("Symbols (5-bit) : " + string.Join(' ', p.Symbols.Select(s => s.ToString("X2"))));
         Console.WriteLine();
@@ -213,31 +269,19 @@ public static class Program
     public static void PrintState(GameState st, string? pw)
     {
         Console.WriteLine("Player 1");
-        Console.WriteLine($"  credits ${st.Get(F("P1Credits")),6}   car {st.Get(F("P1CarModel"))}   difficulty {st.Get(F("P1Difficulty"))}");
-        Console.WriteLine($"  engine {st.Get(F("P1Engine"))}   gearbox {st.Get(F("P1Gearbox"))}   tires {st.Get(F("P1Tires"))}   armor {st.Get(F("P1Armor"))}   boost {(st.Get(F("P1Boost")) != 0 ? "yes" : "no")}");
-        int w1 = WeaponMask(st, "P1");
-        Console.WriteLine($"  weapons {Convert.ToString(w1, 2).PadLeft(WeaponBits("P1"), '0')} ({w1})");
+        Console.WriteLine($"  credits ${GameLimits.CreditsToMoney(st.Get(F("P1Credits"))),9:N0}   paint {st.Get(F("P1Paint")) + 1} (1-7)");
+        Console.WriteLine($"  engine {st.Get(F("P1Engine"))}   gearbox {st.Get(F("P1Gearbox"))}   tires {st.Get(F("P1Tires"))}   armor {st.Get(F("P1Armor"))}   boost {st.Get(F("P1Boost"))}   paint {st.Get(F("P1Paint")) + 1} (1-7)");
+        int o1 = OwnedMask(st, P1Owned);
+        Console.WriteLine($"  owned items: {OwnedNames(o1)} [{Convert.ToString(o1, 2).PadLeft(5, '0')}]");
         Console.WriteLine("Player 2");
-        Console.WriteLine($"  credits ${st.Get(F("P2Credits")),6}   car {st.Get(F("P2CarModel"))}");
-        Console.WriteLine($"  engine {st.Get(F("P2Engine"))}   gearbox {st.Get(F("P2Gearbox"))}   tires {st.Get(F("P2Tires"))}   armor {st.Get(F("P2Armor"))}   boost {(st.Get(F("P2Boost")) != 0 ? "yes" : "no")}");
-        int w2 = WeaponMask(st, "P2");
-        Console.WriteLine($"  weapons {Convert.ToString(w2, 2).PadLeft(WeaponBits("P2"), '0')} ({w2})");
-        Console.WriteLine($"Race/progress   : {st.Get(F("Race"))} ($7E:0444)");
-        Console.WriteLine($"Mode flags      : ${GetMode(st):X3} ($7E:03DC bits 0-9)");
+        Console.WriteLine($"  credits ${GameLimits.CreditsToMoney(st.Get(F("P2Credits"))),9:N0}   paint {st.Get(F("P2Paint")) + 1} (1-7)");
+        Console.WriteLine($"  engine {st.Get(F("P2Engine"))}   gearbox {st.Get(F("P2Gearbox"))}   tires {st.Get(F("P2Tires"))}   armor {st.Get(F("P2Armor"))}   boost {st.Get(F("P2Boost"))}   paint {st.Get(F("P2Paint")) + 1} (1-7)");
+        int o2 = OwnedMask(st, P2Owned);
+        Console.WriteLine($"  owned items: {OwnedNames(o2)} [{Convert.ToString(o2, 2).PadLeft(5, '0')}]");
+        Console.WriteLine($"Race/progress   : {st.Get(F("Race"))} ($7E:0444{(SystemOfRace(st.Get(F("Race"))) is { } sys ? $", system {sys}" : "")})");
+        int diff = st.Get(F("Difficulty"));
+        Console.WriteLine($"Difficulty      : {(diff < DifficultyNames.Length ? DifficultyNames[diff] : $"out of range {diff}")} ($7E:03DC bits 8-9, raw mode ${GetMode(st):X3})");
         if (pw != null) Console.WriteLine();
-    }
-
-    internal static int WeaponBits(string p) => FieldTable.All.Count(f => f.Name.StartsWith(p + "Weapon", StringComparison.Ordinal));
-
-    internal static int WeaponMask(GameState st, string p)
-    {
-        int m = 0;
-        foreach (var f in FieldTable.All.Where(f => f.Name.StartsWith(p + "Weapon", StringComparison.Ordinal)))
-        {
-            int digit = f.Name[^1] - '1';
-            m |= st.Get(f) << digit;
-        }
-        return m;
     }
 
     /// <summary>Return PrintState as a string (GUI + tests reuse the CLI's exact

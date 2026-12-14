@@ -20,7 +20,10 @@
 //
 // Format recap (see docs/game_systems/password_system.md):
 //   21 chars, 5 bits each, custom 32-symbol alphabet
-//   19 payload symbols = 95 bits, of which 84 carry state (rest is zero pad)
+//   19 payload symbols = 95 bits, of which 84 carry state; symbols 17-18 are
+//     pure zero pad (85 bits would already cover all 84), so the game's own
+//     barcode omits them -> the 19-char form = 17 payload + 2 checksum.
+//     Parse() accepts BOTH; GenerateMinimal() emits the 19-char form.
 //    2 checksum symbols = 10-bit running sum of the shift register's top word
 
 namespace Tg3kPassword;
@@ -69,48 +72,81 @@ public static class FieldTable
         0x51, 0x53, 0xF6, 0xAE, 0x69, 0x78, 0x39, 0x38,
     };
 
+    /// <summary>
+    /// The key word the ROM actually EORs. Both pack ($0A:BBC6) and unpack
+    /// ($0A:BB2F) run `EOR $BC3D,Y` with **M=16**, so the operand is TWO key
+    /// bytes: XorKey[bits] in the low byte and XorKey[bits+1] in the high.
+    /// For fields up to 8 bits the `&amp; mask` afterwards drops the high byte,
+    /// so nothing changes — but the 13-bit credit fields keep bits 8-12, and
+    /// their effective key is $ABDF &amp; $1FFF = $0BDF, not $DF. That high half
+    /// is why a generated "0 credits" password showed $2,816,000 in the game:
+    /// the credits field is money in THOUSANDS (ram = field ^ $ABDF &amp; $1FFF,
+    /// displayed ×1000). Proven against six in-game observations, 6/6 exact.
+    /// </summary>
+    public static ushort XorKeyWord(int bits) => (ushort)(XorKey[bits] | (XorKey[bits + 1] << 8));
+
     public static readonly Field[] All =
     {
         // -- Player 1 ------------------------------------------------------
+        // Byte map proven by the shop itself: the shop menu's own pointer
+        // table at $00:B371 lists "Paintshop Engine Tires Gearbox Armor
+        // Boost Jump Attractor Warp Infra-red White out (+ Posts Cool Crisp
+        // Clear EXIT)" — one entry per RAM byte, in exactly the order
+        // $0392..$039C. So Boost ($0397) is a 3-bit LEVEL like the other
+        // parts (6-entry table $86:DD4D, bank03 $E33F; 6/7 read past it =
+        // the in-game "unknown" display), and $0398..$039C are the five
+        // OWNED special items: Jump, Attractor, Warp, Infra-red, White out.
+        // The ROM's field table encodes $039B twice (two entries, same bit) —
+        // that duplicated bit is the "unused" extra slot visible in-game.
+        // Display getters ($00:9F0A-$9F27) INC before showing, so part
+        // levels display as stored+1. bank03 physics init ($E2DD-$E342)
+        // wires $0393 -> top-speed tables $86:DCE1/$DCED, $0395 ->
+        // gear-ratio table via $021F, $0396 -> armor tables $86:DD29/$DD35.
+        // Each shop buy handler stores its item code with $80 OR'd in
+        // (e.g. $00:963F); the password keeps the low bits.
         new("ModeFlag0",     0x03DC, 0, 1,  "Mode flag bit 0 (title-menu selection)"),
         new("ModeFlag5",     0x03DC, 5, 1,  "Mode flag bit 5"),
-        new("ModeFlag8",     0x03DC, 8, 2,  "Mode flag bits 8-9"),
-        new("P1Difficulty",  0x0393, 0, 3,  "P1 difficulty 0-2 (EASY/MEDIUM/HARD menu, $0A:CCAE; bit 7 of $0393 is transmission)"),
-        new("P1Engine",      0x0394, 0, 3,  "P1 engine level 0-5 (LV.1-LV.6; indexes the 6-entry table at $86:DD41)"),
-        new("P1Gearbox",     0x0395, 0, 3,  "P1 gearbox level 0-5 (LV.1-LV.6)"),
-        new("P1Tires",       0x0396, 0, 3,  "P1 tires level 0-5 (LV.1-LV.6)"),
-        new("P1Armor",       0x0397, 0, 3,  "P1 armor level 0-5 (LV.1-LV.6)"),
-        new("P1Boost",       0x0398, 0, 1,  "P1 boost equipped"),
-        new("P1Weapon1",     0x0399, 0, 1,  "P1 special equipment slot 1"),
-        new("P1Weapon2",     0x039A, 0, 1,  "P1 special equipment slot 2"),
-        new("P1Weapon3",     0x039B, 0, 1,  "P1 special equipment slot 3 (aliases $039B bit 0 with slot 4, per ROM table)"),
-        new("P1Weapon4",     0x039B, 0, 1,  "P1 special equipment slot 4 (aliases $039B bit 0 with slot 3, per ROM table)"),
-        new("P1Weapon5",     0x039C, 0, 1,  "P1 special equipment slot 5"),
-        new("P1Credits",     0x038E, 0, 13, "P1 credits (low 13 bits of the 32-bit money counter)"),
-        new("P1CarModel",    0x0392, 0, 3,  "P1 car model 0-3 (CHEETAH/DEMON/PHANTOM/PEGASUS, $0A:CE6C+; indexes shape table $85:A118)"),
+        new("Difficulty",    0x03DC, 8, 2,  "Game difficulty: 0=Easy, 1=Medium, 2=Hard (options strings $0A:CCA1; PROVEN by published codes — the 'Hard' Kraz code carries 2, the 'Medium' Zosma code 1; was once mislabelled 'race-mode bits')"),
+        new("P1Engine",      0x0393, 0, 3,  "P1 engine level 0-5 (LV.1-LV.6; indexes top-speed tables $86:DCE1/$DCED, bank03 $E2FB; display getter $00:9F0A)"),
+        new("P1Tires",       0x0394, 0, 3,  "P1 tires level 0-5 (LV.1-LV.6; 6-entry grip table $86:DD41, bank03 $E32F; display getter $00:9F0F)"),
+        new("P1Gearbox",     0x0395, 0, 3,  "P1 gearbox level 0-5 (LV.1-LV.6; indexes gear-ratio table $86:DAD9 via $021F, bank03 $E2DD; display getter $00:9F14)"),
+        new("P1Armor",       0x0396, 0, 3,  "P1 armor level 0-5 (LV.1-LV.6; tables $86:DD29/$DD35, bank03 $E311; display getter $00:9F19; shop menu lists Armor 5th, $00:B3B0)"),
+        new("P1Boost",       0x0397, 0, 3,  "P1 boost level 0-5 (LV.1-LV.6; 6-entry boost table $86:DD4D, bank03 $E33F/$E499 — the shop's 6th item; stored 6-7 read past the table and display as 'unknown' in-game)"),
+        new("P1Jump",        0x0398, 0, 1,  "P1 owns Jump (shop item 7)"),
+        new("P1Attract",     0x0399, 0, 1,  "P1 owns Attractor (shop item 8)"),
+        new("P1Warp",        0x039A, 0, 1,  "P1 owns Warp (shop item 9)"),
+        new("P1Infra",       0x039B, 0, 1,  "P1 owns Infra-red (shop item 10; the ROM field table lists this byte twice — see P1Unused)"),
+        new("P1Unused",      0x039B, 0, 1,  "P1 unused slot — the ROM field table's duplicate $039B entry; shares one storage bit with Infra-red (the 'unused' extra slot visible in-game)"),
+        new("P1White",       0x039C, 0, 1,  "P1 owns White out (shop item 11)"),
+        new("P1Credits",     0x038E, 0, 13, "P1 money in THOUSANDS of dollars, XOR-keyed with the word $ABDF (EOR $BC3D,Y is 16-bit): ram = bits ^ $0BDF, displayed ×1000"),
+        new("P1Paint",       0x0392, 0, 3,  "P1 paint colour 0-6 (7 options in the paintshop; shop buy handler $00:9310; display getter $00:9F23; sent with shape table $85:A118 to the DSP-4, bank02 $A5E0)"),
         // -- Player 2 -------------------------------------------------------
         // P2's save block mirrors P1's at a constant +$2F stride (bank02 $A2AB
-        // copies $0393->$03C2, $0395->$03C4; bank04 $A536-$A54D cheat writes
-        // boost/w1/w2/w5 symmetrically on both sides). ROM table order preserved.
-        new("P2Difficulty",  0x03C2, 0, 3,  "P2 difficulty 0-2 (game copies P1's at 2P race start, bank02 $A2AB)"),
-        new("P2Engine",      0x03C3, 0, 3,  "P2 engine level 0-5 (LV.1-LV.6)"),
-        new("P2Gearbox",     0x03C4, 0, 3,  "P2 gearbox level 0-5 (LV.1-LV.6)"),
-        new("P2Tires",       0x03C5, 0, 3,  "P2 tires level 0-5 (LV.1-LV.6)"),
-        new("P2Armor",       0x03C6, 0, 3,  "P2 armor level 0-5 (LV.1-LV.6)"),
-        new("P2Boost",       0x03C7, 0, 1,  "P2 boost equipped (1 bit, same as P1's $0398)"),
-        new("P2Weapon1",     0x03C8, 0, 1,  "P2 special equipment slot 1"),
-        new("P2Weapon2",     0x03C9, 0, 1,  "P2 special equipment slot 2"),
-        new("P2Weapon3",     0x03CA, 0, 1,  "P2 special equipment slot 3 (aliases $03CA bit 0 with slot 4, per ROM table)"),
-        new("P2Weapon4",     0x03CA, 0, 1,  "P2 special equipment slot 4 (aliases $03CA bit 0 with slot 3, per ROM table)"),
-        new("P2Weapon5",     0x03CB, 0, 1,  "P2 special equipment slot 5"),
-        new("P2Credits",     0x03BD, 0, 13, "P2 credits (low 13 bits of the 32-bit money counter)"),
-        new("P2CarModel",    0x03C1, 0, 3,  "P2 car model index"),
+        // copies $0393->$03C2 and $0395->$03C4 — engine and gearbox — proving
+        // both the stride and that $0393 is engine; bank04 $A536-$A54D cheat
+        // writes boost/w1/w2/w5 symmetrically on both sides). Same byte roles
+        // as P1: paint, engine, tires, gearbox, armor, jump-item. ROM table
+        // order preserved.
+        new("P2Engine",      0x03C2, 0, 3,  "P2 engine level 0-5 (game copies P1's $0393 here at 2P race start and may INC it, bank02 $A2AB-$A2C2)"),
+        new("P2Tires",       0x03C3, 0, 3,  "P2 tires level 0-5 (LV.1-LV.6)"),
+        new("P2Gearbox",     0x03C4, 0, 3,  "P2 gearbox level 0-5 (copied from P1's $0395, bank02 $A2B1)"),
+        new("P2Armor",       0x03C5, 0, 3,  "P2 armor level 0-5 (LV.1-LV.6)"),
+        new("P2Boost",       0x03C6, 0, 3,  "P2 boost level 0-5 (LV.1-LV.6; mirrors P1's $0397 at +$2F; 6-entry table $86:DD4D via bank03 $E499 — stored 6-7 display as 'unknown')"),
+        new("P2Jump",        0x03C7, 0, 1,  "P2 owns Jump (shop item 7)"),
+        new("P2Attract",     0x03C8, 0, 1,  "P2 owns Attractor (shop item 8)"),
+        new("P2Warp",        0x03C9, 0, 1,  "P2 owns Warp (shop item 9)"),
+        new("P2Infra",       0x03CA, 0, 1,  "P2 owns Infra-red (shop item 10; the ROM field table lists this byte twice — see P2Unused)"),
+        new("P2Unused",      0x03CA, 0, 1,  "P2 unused slot — the ROM field table's duplicate $03CA entry; shares one storage bit with Infra-red"),
+        new("P2White",       0x03CB, 0, 1,  "P2 owns White out (shop item 11)"),
+        new("P2Credits",     0x03BD, 0, 13, "P2 money in THOUSANDS of dollars, XOR-keyed with the word $ABDF (same 16-bit EOR as P1)"),
+        new("P2Paint",       0x03C1, 0, 3,  "P2 paint colour 0-6 (read alongside $85:A118 like P1's, bank02 $A60E)"),
         // -- Championship progress -----------------------------------------
         new("Race",          0x0444, 0, 6,  "Race / championship progress index (planet warps write 0,3,7,11,...)"),
     };
 
     /// <summary>Total state bits carried by the password (84; the remaining 11 of 95 are zero pad).</summary>
     public const int PayloadBits = 84;
+
 }
 
 /// <summary>
@@ -122,14 +158,31 @@ public static class FieldTable
 /// </summary>
 public static class GameLimits
 {
-    /// <summary>Difficulty: 0=EASY, 1=MEDIUM, 2=HARD (options menu, $0A:CCAE).</summary>
-    public const int MaxDifficulty = 2;
-    /// <summary>Part levels 0-5 display as LV.1-LV.6 (6-entry stat tables $86:DCE1+).</summary>
+    /// <summary>Part levels 0-5 display as LV.1-LV.6 (6-entry stat tables $86:DCE1+; boost table $86:DD4D too).</summary>
     public const int MaxPartLevel = 5;
-    /// <summary>Car models: 4 selectable cars (CHEETAH/DEMON/PHANTOM/PEGASUS, $0A:CE6C+).</summary>
-    public const int MaxCarModel = 3;
-    /// <summary>Credits are the low 13 bits of the money counter.</summary>
+    /// <summary>Paint colours: 7 options in the paintshop (user-verified in game; 3-bit field).</summary>
+    public const int MaxPaint = 6;
+    /// <summary>Difficulty menu has exactly three entries: Easy / Medium / Hard ($0A:CCA1 strings).</summary>
+    public const int MaxDifficulty = 2;
+    /// <summary>Credits hold money in thousands of dollars (see FieldTable.XorKeyWord).</summary>
     public const int MaxCredits = 8191;
+
+    /// <summary>The 16-bit key word the credit fields XOR with ($ABDF & $1FFF = $0BDF):
+    /// the ROM's `EOR $BC3D,Y` runs with M=16, so wide fields consume two key bytes.</summary>
+    public const int CreditsXor = 0x0BDF;
+
+    /// <summary>Convert user-facing money (real dollars) to the stored credits
+    /// field (thousands). E.g. $2,000,000 stores 2000. Range 0..8,191,000.</summary>
+    public static int MoneyToCredits(int dollars)
+    {
+        if (dollars < 0 || dollars > MaxCredits * 1000)
+            throw new ArgumentOutOfRangeException(nameof(dollars), dollars, $"money must be $0..${MaxCredits * 1000:N0}");
+        return dollars / 1000;
+    }
+
+    /// <summary>Convert a stored credits field (thousands) back to real dollars.</summary>
+    public static int CreditsToMoney(int credits) => credits * 1000;
+
     /// <summary>Race/progress index $7E:0444 (planet warps write 0,3,7,...,42).</summary>
     public const int MaxRace = 63;
 }
@@ -220,17 +273,17 @@ public sealed class GameState
 
     /// <summary>
     /// Set a field with the game's own value-range check. Use this on the
-    /// generate path so a typo'd level or car index cannot produce a password
+    /// generate path so a typo'd level or paint index cannot produce a password
     /// that glitches the game; the wider Set() stays for decoding raw RAM.
     /// </summary>
     public void SetInput(Field f, int value)
     {
         int max = f.Name switch
         {
-            "P1Difficulty" or "P2Difficulty" => GameLimits.MaxDifficulty,
-            "P1Engine" or "P1Gearbox" or "P1Tires" or "P1Armor" => GameLimits.MaxPartLevel,
-            "P2Engine" or "P2Gearbox" or "P2Tires" or "P2Armor" => GameLimits.MaxPartLevel,
-            "P1CarModel" or "P2CarModel" => GameLimits.MaxCarModel,
+            "P1Engine" or "P1Tires" or "P1Gearbox" or "P1Armor" or "P1Boost" => GameLimits.MaxPartLevel,
+            "P2Engine" or "P2Tires" or "P2Gearbox" or "P2Armor" or "P2Boost" => GameLimits.MaxPartLevel,
+            "P1Paint" or "P2Paint" => GameLimits.MaxPaint,
+            "Difficulty" => GameLimits.MaxDifficulty,
             "P1Credits" or "P2Credits" => GameLimits.MaxCredits,
             "Race" => GameLimits.MaxRace,
             _ => f.Mask,
@@ -251,6 +304,7 @@ public sealed class GameState
 public sealed class ParsedPassword
 {
     public required int[] Symbols { get; init; }         // 21 alphabet indices
+    public required int InputLength { get; init; }       // 19 (game barcode) or 21 (full form) as typed
     public required int StoredChecksum { get; init; }    // from chars 20-21
     public required int ComputedChecksum { get; init; }  // running sum over chars 1-19
     public bool ChecksumMatches => StoredChecksum == ComputedChecksum;
@@ -261,15 +315,36 @@ public static class PasswordCodec
 {
     public const int Length = 21;
     public const int PayloadSymbols = 19;
+    /// <summary>The game's own barcode: 17 payload symbols (85 bits ≥ the 84
+    /// state bits) + 2 checksum. Symbols 17-18 of the full form are always
+    /// zero pad, so the game just omits them. Verified against the three
+    /// published world-of-nintendo codes — each is checksum-valid when the
+    /// pad is implied.</summary>
+    public const int MinimalLength = 19;
+    public const int CarriedPayloadSymbols = 17;
 
     // ---- $0A:BB99 + $0A:BC8A --------------------------------------------
-    public static string Generate(GameState state)
+    public static string Generate(GameState state) => Format(PackSymbols(state));
+
+    /// <summary>The 19-char form the game's own password screen prints:
+    /// same bits, pad symbols omitted.</summary>
+    public static string GenerateMinimal(GameState state) => FormatMinimal(PackSymbols(state));
+
+    /// <summary>Strip the two pad symbols from a full 21-char password.</summary>
+    public static string ToMinimal(string fullPassword) => FormatMinimal(Parse(fullPassword).Symbols);
+
+    internal static int[] PackSymbols(GameState state)
     {
         var reg = new ShiftRegister();
         int chk = 0;
         foreach (var f in FieldTable.All)
         {
-            int v = state.Get(f) ^ FieldTable.XorKey[f.Bits];
+            // $0A:BBC6: EOR $BC3D,Y with M=16 — the key is a WORD (low byte
+            // XorKey[bits], high byte XorKey[bits+1]); & f.Mask then drops
+            // everything past the field width. For <=8-bit fields this is
+            // byte-identical to the old byte key; the 13-bit credit fields
+            // additionally absorb $AB in bits 8-12.
+            int v = (state.Get(f) ^ FieldTable.XorKeyWord(f.Bits)) & f.Mask;
             for (int i = 0; i < f.Bits; i++)
             {
                 reg.Push(v & 1);
@@ -283,7 +358,7 @@ public static class PasswordCodec
         for (int i = 0; i < PayloadSymbols; i++) syms[i] = reg.PullBits(5) & 0x1F;
         syms[19] = chk & 0x1F;
         syms[20] = (chk >> 5) & 0x1F;
-        return Format(syms);
+        return syms;
     }
 
     public static string Format(int[] symbols)
@@ -292,15 +367,38 @@ public static class PasswordCodec
         return $"{s[0..4]} {s[4..8]} {s[8..12]} {s[12..16]} {s[16..20]} {s[20]}";
     }
 
+    public static string FormatMinimal(int[] symbols)
+    {
+        var t = string.Concat(symbols.Take(CarriedPayloadSymbols).Concat(symbols.Skip(19)).Select(Alphabet.ToChar));
+        return $"{t[0..4]} {t[4..8]} {t[8..12]} {t[12..16]} {t[16..19]}";
+    }
+
     // ---- $0A:BCEA + $0A:BD25 + $0A:BAFF ---------------------------------
     public static ParsedPassword Parse(string password)
     {
         string s = new string(password.Where(c => !char.IsWhiteSpace(c)).ToArray()).ToUpperInvariant();
         if (s.Length != Length)
-            throw new FormatException($"Password must be {Length} characters, got {s.Length}.");
+        {
+            if (s.Length != MinimalLength)
+                throw new FormatException($"Password must be {MinimalLength} (game barcode) or {Length} characters, got {s.Length}.");
+        }
 
         var syms = new int[Length];
-        for (int i = 0; i < Length; i++) syms[i] = Alphabet.ToIndex(s[i]);
+        if (s.Length == MinimalLength)
+        {
+            // The game's own 19-char form: 17 payload + 2 checksum; the two
+            // pad symbols it omits are always zero ($0A:BC8A pulls 95 bits
+            // but only 85 can be non-zero).
+            for (int i = 0; i < CarriedPayloadSymbols; i++) syms[i] = Alphabet.ToIndex(s[i]);
+            syms[17] = 0;
+            syms[18] = 0;
+            syms[19] = Alphabet.ToIndex(s[17]);
+            syms[20] = Alphabet.ToIndex(s[18]);
+        }
+        else
+        {
+            for (int i = 0; i < Length; i++) syms[i] = Alphabet.ToIndex(s[i]);
+        }
 
         var reg = new ShiftRegister();
         int chk = 0;
@@ -325,13 +423,14 @@ public static class PasswordCodec
         {
             var f = FieldTable.All[i];
             int a = reg.PullBits(f.Bits);
-            int v = (a ^ FieldTable.XorKey[f.Bits]) & f.Mask;
+            int v = (a ^ FieldTable.XorKeyWord(f.Bits)) & f.Mask;
             state.Set(f, v);
         }
 
         return new ParsedPassword
         {
             Symbols = syms,
+            InputLength = s.Length,
             StoredChecksum = stored,
             ComputedChecksum = chk,
             State = state,

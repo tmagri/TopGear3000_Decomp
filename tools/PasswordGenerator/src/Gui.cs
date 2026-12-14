@@ -108,13 +108,13 @@ public class MainWindow : Window
     static readonly SolidColorBrush InfoText = new(Color.Parse("#9cc8ff"));
     static readonly FontFamily Mono = new("Menlo, SFMono-Regular, Consolas, monospace");
 
-    // ---- stage table (docs/game_systems/password_system.md §Planet Warp Cheats) ----
-    // Planet 1..12 map to the race indices the game's own warp cheats write into
-    // $7E:0444; planet 13 (Kraz) is the race the all-B password decodes to (1).
+    // ---- stage table (race→system table $04:A240; names $06:CEA7 -> $06:D054+) ----
+    // 12 systems; each entry here is the FIRST race of that system (what $7E:0444
+    // holds when the championship is at it). Proven in game: race 24 = Miram.
     internal static readonly string[] PlanetNames =
     {
-        "RELAX", "Merak", "Zosma", "Sarin", "Alderam", "Kajam",
-        "Lesath", "Miram", "Subrat", "Toygeta", "Vega 5", "Naosphein", "Kraz",
+        "Merak", "Zosmar", "Sarin", "Alderam", "Kajam", "Lesath",
+        "Miram", "Subrat", "Toygeta", "Vega 5", "Naosphein", "Kraz",
     };
     internal static readonly int[] PlanetRace = { 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 };
     internal const int CustomStage = 14;   // ComboBox index of "Custom race index"
@@ -125,32 +125,35 @@ public class MainWindow : Window
 
     // ---- controls ------------------------------------------------------------
     readonly ComboBox _stage = new() { MinWidth = 260 };
+    readonly ComboBox _diff = new() { MinWidth = 120 };
     readonly TextBox _raceBox = new() { MinWidth = 80, PlaceholderText = "0-63" };
     readonly StackPanel _raceRow;
-    readonly TextBox _credits = new() { MinWidth = 100, PlaceholderText = "0–8191" };
-    readonly TextBox _p2Credits = new() { MinWidth = 100, PlaceholderText = "0–8191" };
+    readonly TextBox _credits = new() { MinWidth = 100, PlaceholderText = "0–8,191,000" };
+    readonly TextBox _p2Credits = new() { MinWidth = 100, PlaceholderText = "0–8,191,000" };
 
     readonly ComboBox _p1Engine = LevelCombo(), _p1Gearbox = LevelCombo(),
-                      _p1Tires = LevelCombo(), _p1Armor = LevelCombo();
-    readonly ComboBox _p1Car = CarCombo(), _p1Diff = DifficultyCombo();
+                      _p1Tires = LevelCombo(), _p1Armor = LevelCombo(),
+                      _p1Boost = LevelCombo();
+    readonly ComboBox _p1Paint = PaintCombo();
     readonly ComboBox _p2Engine = LevelCombo(), _p2Gearbox = LevelCombo(),
-                      _p2Tires = LevelCombo(), _p2Armor = LevelCombo();
-    readonly ComboBox _p2Car = CarCombo(), _p2Diff = DifficultyCombo();
-    readonly CheckBox _p1Boost = EquipCheck("Boost equipped");
-    readonly CheckBox _p2Boost = EquipCheck("Boost equipped");
-    // Equipment slots. P1 slots 3 and 4 alias the same storage bit ($039B bit 0)
-    // and P2 slots 4 and 5 alias ($03CA bit 0), per the ROM's own field table —
-    // so the UI offers them as one shared checkbox each, matching what the game
-    // can actually distinguish.
-    readonly CheckBox _p1e1 = EquipCheck("Slot 1"), _p1e2 = EquipCheck("Slot 2"),
-                      _p1e34 = EquipCheck("Slots 3+4 (shared)"), _p1e5 = EquipCheck("Slot 5");
-    readonly CheckBox _p2e1 = EquipCheck("Slot 1"), _p2e2 = EquipCheck("Slot 2"),
-                      _p2e34 = EquipCheck("Slots 3+4 (shared)"), _p2e5 = EquipCheck("Slot 5");
+                      _p2Tires = LevelCombo(), _p2Armor = LevelCombo(),
+                      _p2Boost = LevelCombo();
+    readonly ComboBox _p2Paint = PaintCombo();
+    // Owned special items, in the shop menu's own order ($00:B371): Jump,
+    // Attractor, Warp, Infra-red, White out — five bits, five checkboxes.
+    // (The ROM field table lists Infra-red's byte $039B twice — a duplicated
+    // read of the same bit, which is the "unused" 6th slot the game shows.)
+    readonly CheckBox _p1Jump = EquipCheck("Jump"), _p1Attract = EquipCheck("Attractor"),
+                      _p1Warp = EquipCheck("Warp"), _p1Infra = EquipCheck("Infra-red"),
+                      _p1White = EquipCheck("White out");
+    readonly CheckBox _p2Jump = EquipCheck("Jump"), _p2Attract = EquipCheck("Attractor"),
+                      _p2Warp = EquipCheck("Warp"), _p2Infra = EquipCheck("Infra-red"),
+                      _p2White = EquipCheck("White out");
 
     readonly TextBox _pwBox = new() { IsReadOnly = true, FontFamily = Mono, FontSize = 16 };
     readonly TextBlock _genInfo = new() { FontFamily = Mono, FontSize = 12, Foreground = Ink, TextWrapping = TextWrapping.Wrap };
 
-    internal readonly TextBox _decodeBox = new() { FontFamily = Mono, FontSize = 14, PlaceholderText = "paste a 21-character password (or a cheat keyword)" };
+    internal readonly TextBox _decodeBox = new() { FontFamily = Mono, FontSize = 14, PlaceholderText = "paste a 19- or 21-character password (or a cheat keyword)" };
     readonly Border _decodeVerdict = new()
     {
         CornerRadius = new CornerRadius(6),
@@ -193,9 +196,11 @@ public class MainWindow : Window
 
         _stage.Items.Add("New game (fresh championship)");
         for (int i = 0; i < PlanetNames.Length; i++)
-            _stage.Items.Add($"Planet {i + 1} · {PlanetNames[i]}");
+            _stage.Items.Add($"System {i + 1} · {PlanetNames[i]}");
         _stage.Items.Add("Custom race index (0-63)");
         _stage.SelectedIndex = DefaultStage;
+        foreach (var n in Program.DifficultyNames) _diff.Items.Add(n);
+        _diff.SelectedIndex = 0;
         _stage.SelectionChanged += (_, _) => _raceRow.IsVisible = _stage.SelectedIndex == CustomStage;
         _raceRow = RaceRow();
         _raceRow.IsVisible = false;
@@ -210,25 +215,24 @@ public class MainWindow : Window
         stageRow.Children.Add(new TextBlock { Text = "Stage:", Width = 110, VerticalAlignment = VerticalAlignment.Center, Foreground = Ink });
         stageRow.Children.Add(_stage);
         panel.Children.Add(stageRow);
+        panel.Children.Add(LabeledRow("Difficulty:", _diff, "Easy / Medium / Hard ($7E:03DC bits 8-9)", _diff));
         panel.Children.Add(_raceRow);
 
-        panel.Children.Add(LabeledRow("Credits:", _credits, "(stored mod 8192 — max 8191)", _credits));
+        panel.Children.Add(LabeledRow("Money:", _credits, "(real dollars, 0–8,191,000 — shown 1:1 in game)", _credits));
 
         panel.Children.Add(Header2("Player 1"));
         panel.Children.Add(PairRow("Engine:", _p1Engine, "Gearbox:", _p1Gearbox));
         panel.Children.Add(PairRow("Tires:", _p1Tires, "Armor:", _p1Armor));
-        panel.Children.Add(PairRow("Car model:", _p1Car, "Difficulty:", _p1Diff));
-        panel.Children.Add(_p1Boost);
+        panel.Children.Add(PairRow("Boost:", _p1Boost, "Paint:", _p1Paint));
+        panel.Children.Add(EquipRow(_p1Jump, _p1Attract, _p1Warp, _p1Infra, _p1White));
 
         panel.Children.Add(Header2("Player 2 (2-player split screen)"));
         panel.Children.Add(PairRow("Engine:", _p2Engine, "Gearbox:", _p2Gearbox));
         panel.Children.Add(PairRow("Tires:", _p2Tires, "Armor:", _p2Armor));
-        panel.Children.Add(PairRow("Car model:", _p2Car, "Difficulty:", _p2Diff));
-        panel.Children.Add(_p2Boost);
+        panel.Children.Add(PairRow("Boost:", _p2Boost, "Paint:", _p2Paint));
+        panel.Children.Add(EquipRow(_p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White));
 
-        panel.Children.Add(Header2("Special equipment"));
-        panel.Children.Add(EquipRow(_p1e1, _p1e2, _p1e34, _p1e5));
-        panel.Children.Add(EquipRow(_p2e1, _p2e2, _p2e34, _p2e5));
+        panel.Children.Add(Header2("Special equipment (owned items)"));
 
         var genRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
         var genButton = new Button { Content = "Generate password", MinWidth = 160 };
@@ -289,54 +293,55 @@ public class MainWindow : Window
                 {
                     int race = ParseInt(_raceBox.Text, "race index", 0, 63);
                     st.Set(F("Race"), race);
-                    SetMode(st, 0x0300);   // championship-in-progress bits, same as the CLI
+                    SetMode(st, _diff.SelectedIndex << 8);
                     break;
                 }
                 default:
                 {
-                    int p = stage;   // 1..13
-                    st.Set(F("Race"), p == 13 ? 1 : PlanetRace[p - 1]);
-                    SetMode(st, 0x0300);
+                    int p = stage;   // 1..12 systems
+                    st.Set(F("Race"), PlanetRace[p - 1]);
+                    SetMode(st, _diff.SelectedIndex << 8);
                     break;
                 }
             }
 
-            int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "credits", 0, 8191);
-            st.Set(F("P1Credits"), credits);
-            int p2Credits = string.IsNullOrWhiteSpace(_p2Credits.Text) ? 0 : ParseInt(_p2Credits.Text, "P2 credits", 0, 8191);
-            st.Set(F("P2Credits"), p2Credits);
+            int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "money", 0, GameLimits.MaxCredits * 1000);
+            st.Set(F("P1Credits"), GameLimits.MoneyToCredits(credits));
+            int p2Credits = string.IsNullOrWhiteSpace(_p2Credits.Text) ? 0 : ParseInt(_p2Credits.Text, "P2 money", 0, GameLimits.MaxCredits * 1000);
+            st.Set(F("P2Credits"), GameLimits.MoneyToCredits(p2Credits));
 
             st.SetInput(F("P1Engine"), _p1Engine.SelectedIndex);
             st.SetInput(F("P1Gearbox"), _p1Gearbox.SelectedIndex);
             st.SetInput(F("P1Tires"), _p1Tires.SelectedIndex);
             st.SetInput(F("P1Armor"), _p1Armor.SelectedIndex);
-            st.SetInput(F("P1CarModel"), _p1Car.SelectedIndex);
-            st.SetInput(F("P1Difficulty"), _p1Diff.SelectedIndex);
-            st.Set(F("P1Boost"), _p1Boost.IsChecked == true ? 1 : 0);
+            st.SetInput(F("P1Boost"), _p1Boost.SelectedIndex);
+            st.SetInput(F("P1Paint"), _p1Paint.SelectedIndex);
 
             st.SetInput(F("P2Engine"), _p2Engine.SelectedIndex);
             st.SetInput(F("P2Gearbox"), _p2Gearbox.SelectedIndex);
             st.SetInput(F("P2Tires"), _p2Tires.SelectedIndex);
             st.SetInput(F("P2Armor"), _p2Armor.SelectedIndex);
-            st.SetInput(F("P2CarModel"), _p2Car.SelectedIndex);
-            st.SetInput(F("P2Difficulty"), _p2Diff.SelectedIndex);
-            st.SetInput(F("P2Boost"), _p2Boost.IsChecked == true ? 1 : 0);
+            st.SetInput(F("P2Boost"), _p2Boost.SelectedIndex);
+            st.SetInput(F("P2Paint"), _p2Paint.SelectedIndex);
 
-            // Masks mirror the CLI's --weapons bitmask; the duplicated bit in each
-            // player's mask keeps the aliased slot pair consistent.
-            int p1Mask = (_p1e1.IsChecked == true ? 1 : 0)
-                       | (_p1e2.IsChecked == true ? 2 : 0)
-                       | (_p1e34.IsChecked == true ? 4 | 8 : 0)
-                       | (_p1e5.IsChecked == true ? 16 : 0);
-            int p2Mask = (_p2e1.IsChecked == true ? 1 : 0)
-                       | (_p2e2.IsChecked == true ? 2 : 0)
-                       | (_p2e34.IsChecked == true ? 4 | 8 : 0)
-                       | (_p2e5.IsChecked == true ? 16 : 0);
-            Program.ApplyWeapons(st, "P1", p1Mask.ToString(CultureInfo.InvariantCulture));
-            Program.ApplyWeapons(st, "P2", p2Mask.ToString(CultureInfo.InvariantCulture));
+            // Owned-item bits: Jump | Attractor | Warp | Infra-red | White out
+            // (the shop menu's own order, $00:B371). The ROM's duplicated $039B
+            // entry sets both Warp's byte pair consistently.
+            int p1Mask = (_p1Jump.IsChecked == true ? 1 : 0)
+                       | (_p1Attract.IsChecked == true ? 2 : 0)
+                       | (_p1Warp.IsChecked == true ? 4 : 0)
+                       | (_p1Infra.IsChecked == true ? 8 | 16 : 0)
+                       | (_p1White.IsChecked == true ? 16 : 0);
+            int p2Mask = (_p2Jump.IsChecked == true ? 1 : 0)
+                       | (_p2Attract.IsChecked == true ? 2 : 0)
+                       | (_p2Warp.IsChecked == true ? 4 : 0)
+                       | (_p2Infra.IsChecked == true ? 8 | 16 : 0)
+                       | (_p2White.IsChecked == true ? 16 : 0);
+            Program.ApplyOwned(st, Program.P1Owned, p1Mask);
+            Program.ApplyOwned(st, Program.P2Owned, p2Mask);
 
-            _pwBox.Text = PasswordCodec.Generate(st);
-            _genInfo.Text = Program.StateText(st);
+            _pwBox.Text = PasswordCodec.GenerateMinimal(st);   // the game's own 19-char barcode form
+            _genInfo.Text = "Full 21-char form: " + PasswordCodec.Generate(st) + "\n" + Program.StateText(st);
             _status.Text = "Password generated. Enter it on the game's password screen.";
         }
         catch (Exception e)
@@ -418,7 +423,7 @@ public class MainWindow : Window
     {
         st.Set(F("ModeFlag0"), mode & 1);
         st.Set(F("ModeFlag5"), (mode >> 5) & 1);
-        st.Set(F("ModeFlag8"), (mode >> 8) & 3);
+        st.Set(F("Difficulty"), (mode >> 8) & 3);
     }
 
     static int ParseInt(string? s, string what, int min, int max)
@@ -442,23 +447,10 @@ public class MainWindow : Window
         return cb;
     }
 
-    static ComboBox DifficultyCombo()
+    static ComboBox PaintCombo()
     {
         var cb = new ComboBox { MinWidth = 130 };
-        cb.Items.Add("Easy");
-        cb.Items.Add("Medium");
-        cb.Items.Add("Hard");
-        cb.SelectedIndex = 0;
-        return cb;
-    }
-
-    static ComboBox CarCombo()
-    {
-        var cb = new ComboBox { MinWidth = 130 };
-        cb.Items.Add("The Cheetah");
-        cb.Items.Add("The Demon");
-        cb.Items.Add("The Phantom");
-        cb.Items.Add("The Pegasus");
+        for (int i = 1; i <= GameLimits.MaxPaint + 1; i++) cb.Items.Add($"{i}");
         cb.SelectedIndex = 0;
         return cb;
     }

@@ -63,30 +63,34 @@ public static class GuiTests
 
             // ---- defaults ----------------------------------------------------
             var combos = win.GetLogicalDescendants().OfType<ComboBox>().ToList();
-            // 15 entries: new game + 13 planets + custom
-            var stageCombo = combos.First(c => c.Items.Count == 15);
-            Check("stage picker has 15 entries (new game + 13 planets + custom)",
-                stageCombo.Items.Count == 15, stageCombo.Items.Count.ToString());
+            // 14 entries: new game + 12 systems + custom
+            var stageCombo = combos.First(c => c.Items.Count == 14);
+            Check("stage picker has 14 entries (new game + 12 systems + custom)",
+                stageCombo.Items.Count == 14, stageCombo.Items.Count.ToString());
+            Check("stage list starts with the 12 ROM systems (Merak..Kraz, $06:CEA7)",
+                (stageCombo.Items[1] as string) == "System 1 · Merak" && (stageCombo.Items[12] as string) == "System 12 · Kraz",
+                $"{stageCombo.Items[1]} .. {stageCombo.Items[12]}");
+            Check("stage picker has no phantom 13th planet (RELAX was not in the ROM)",
+                stageCombo.Items.Count == 14, stageCombo.Items.Count.ToString());
             Check("default stage is Planet 1", stageCombo.SelectedIndex == MainWindow.DefaultStage,
                 stageCombo.SelectedIndex.ToString());
 
             var levelCombos = combos.Where(c => c.Items.Count == GameLimits.MaxPartLevel + 1).ToList();
-            Check("10 part-level combos present (P1:4 + P2:4)", levelCombos.Count == 8, levelCombos.Count.ToString());
+            // Boost is a 3-bit level like the other parts (shop item 6, 6-entry
+            // table $86:DD4D), so there are 10 part-level combos, not 8.
+            Check("10 part-level combos present (P1+P2 x engine/gearbox/tires/armor/boost)",
+                levelCombos.Count == 10, levelCombos.Count.ToString());
             Check("all part levels default to stock LV.1 (stored 0 — the game's own new-game values)",
                 levelCombos.All(c => c.SelectedIndex == 0),
                 string.Join(',', levelCombos.Select(c => c.SelectedIndex)));
-            var diffCombos = combos.Where(c => c.Items.Count == 3).ToList();
-            Check("2 difficulty combos with 3 choices (Easy/Medium/Hard)", diffCombos.Count == 2,
-                diffCombos.Count.ToString());
-            Check("difficulty defaults to Easy", diffCombos.All(c => c.SelectedIndex == 0),
-                string.Join(',', diffCombos.Select(c => c.SelectedIndex)));
-            var carCombos = combos.Where(c => c.Items.Count == 4).ToList();
-            Check("2 car combos with the 4 real cars", carCombos.Count == 2, carCombos.Count.ToString());
-            Check("car defaults to The Cheetah", carCombos.All(c => c.SelectedIndex == 0),
-                string.Join(',', carCombos.Select(c => c.SelectedIndex)));
+            var paintCombos = combos.Where(c => c.Items.Count == GameLimits.MaxPaint + 1 && (c.Items[0] as string) == "1").ToList();
+            Check("2 paint combos with 7 colours", paintCombos.Count == 2,
+                paintCombos.Count.ToString());
+            Check("paint defaults to 1", paintCombos.All(c => c.SelectedIndex == 0),
+                string.Join(',', paintCombos.Select(c => c.SelectedIndex)));
 
             var boxes = win.GetLogicalDescendants().OfType<TextBox>().ToList();
-            var creditsBox = boxes.First(b => b.PlaceholderText == "0–8191");
+            var creditsBox = boxes.First(b => b.PlaceholderText == "0–8,191,000");
             Check("credits default to empty (= 0)", string.IsNullOrWhiteSpace(creditsBox.Text), creditsBox.Text ?? "");
 
             var checks = win.GetLogicalDescendants().OfType<CheckBox>().ToList();
@@ -97,27 +101,52 @@ public static class GuiTests
             win.DoGenerate();
             WaitFor(() => win.PwText != "—");
             var pw = win.PwText.Replace(" ", "");
-            Check("default password generated (21 symbols)", pw.Length == PasswordCodec.Length, pw);
+            Check("default password generated (19-char game barcode)", pw.Length == PasswordCodec.MinimalLength, pw);
 
             // The same state through the codec must reproduce it exactly.
             var st = DefaultState();
-            string expected = PasswordCodec.Generate(st).Replace(" ", "");
+            string expected = PasswordCodec.GenerateMinimal(st).Replace(" ", "");
             Check("default password matches codec output for the same state", pw == expected,
                 $"got {pw}, want {expected}");
 
             // And the CLI must agree (GUI and CLI parity).
-            Program.ApplyWeapons(st, "P1", "0");
-            Program.ApplyWeapons(st, "P2", "0");
+            Program.ApplyOwned(st, Program.P1Owned, 0);
+            Program.ApplyOwned(st, Program.P2Owned, 0);
             Check("state summary reports stock LV.1 parts (stored 0)",
                 win.GenInfoText.Contains("engine 0") && win.GenInfoText.Contains("gearbox 0")
                 && win.GenInfoText.Contains("tires 0") && win.GenInfoText.Contains("armor 0"),
                 win.GenInfoText.Replace("\n", " | "));
+
+            // ---- owned-items + boost actually encode (regression: a ticked
+            // checkbox once failed to change the emitted password) -----------
+            var jumpBox = checks.First(c => (c.Content as string) == "Jump");
+            var warpBox = checks.First(c => (c.Content as string) == "Warp");
+            var infraBox = checks.First(c => (c.Content as string) == "Infra-red");
+            jumpBox.IsChecked = true;
+            warpBox.IsChecked = true;
+            win.DoGenerate();
+            WaitFor(() => win.PwText != "—");
+            var withItems = win.PwText.Replace(" ", "");
+            Check("ticking owned items changes the password", withItems != pw,
+                $"baseline {pw} vs {withItems}");
+            var itemsState = PasswordCodec.Parse(withItems).State;
+            Check("owned Jump decodes back", itemsState.Get(FieldTable.All.First(f => f.Name == "P1Jump")) == 1);
+            Check("owned Warp decodes back",
+                itemsState.Get(FieldTable.All.First(f => f.Name == "P1Warp")) == 1);
+            jumpBox.IsChecked = false;
+            warpBox.IsChecked = false;
 
             // ---- decode round trip -------------------------------------------
             win._decodeBox.Text = win.PwText;
             win.DoDecode();
             Check("decode of own output shows VALID verdict",
                 win.VerdictText.Contains("VALID") && !win.VerdictText.Contains("INVALID"),
+                win.VerdictText);
+
+            // The game's published 19-char barcode decodes too (difficulty proof).
+            win._decodeBox.Text = "0MDW 3FJ6 R3ZT MR16 L58";
+            win.DoDecode();
+            Check("published 19-char code decodes VALID", win.VerdictText.Contains("VALID") && !win.VerdictText.Contains("INVALID"),
                 win.VerdictText);
 
             // ---- decode rejects a tampered password ---------------------------
@@ -155,18 +184,18 @@ public static class GuiTests
 
     static int _passed;
 
-    /// The exact default state the GUI's controls encode: race 0 (Planet 1),
-    /// championship mode bits, all parts at level 1, credits 0, no equipment.
+        /// The exact default state the GUI's controls encode: race 0 (Planet 1),
+        /// difficulty Easy, all parts at stock, credits 0, no equipment.
     static GameState DefaultState()
     {
         var st = new GameState();
         Field F(string name) => FieldTable.All.First(f => f.Name == name);
         st.Set(F("Race"), 0);
         st.Set(F("ModeFlag0"), 0);
-        st.Set(F("ModeFlag5"), (0x0300 >> 5) & 1);
-        st.Set(F("ModeFlag8"), (0x0300 >> 8) & 3);
-        foreach (var name in new[] { "P1Engine", "P1Gearbox", "P1Tires", "P1Armor", "P1CarModel", "P1Difficulty",
-                                     "P2Engine", "P2Gearbox", "P2Tires", "P2Armor", "P2CarModel", "P2Difficulty" })
+        st.Set(F("ModeFlag5"), 0);
+        st.Set(F("Difficulty"), 0);
+        foreach (var name in new[] { "P1Engine", "P1Gearbox", "P1Tires", "P1Armor", "P1Boost", "P1Paint",
+                                     "P2Engine", "P2Gearbox", "P2Tires", "P2Armor", "P2Boost", "P2Paint" })
             st.Set(F(name), 0);
         return st;
     }

@@ -27,6 +27,7 @@ public static class SelfTests
         TestTables();
         TestAllB();
         TestGoldenVectors();
+        TestPublishedCodes();
         TestRoundTrip();
         TestRejection();
         TestCheats();
@@ -64,9 +65,10 @@ public static class SelfTests
         // Because of the XOR key, all-B is NOT a zeroed save: zeros encode as
         // key & mask. Check a few decoded values against the ROM tables.
         Check("all-B P1 engine == 6 (key $BE & 7 — above GameLimits, decode stays permissive)", p.State.Get(F("P1Engine")) == (0xBE & 7));
-        Check("all-B P1 credits == 223 (key $DF & $1FFF)", p.State.Get(F("P1Credits")) == (0xDF & 0x1FFF));
+        Check("all-B P1 credits == $0BDF (word key $ABDF & $1FFF — credits are money in thousands)",
+            p.State.Get(F("P1Credits")) == (0xABDF & 0x1FFF));
         Check("all-B race == 1 (key $41 & $3F)", p.State.Get(F("Race")) == (0x41 & 0x3F));
-        Check("all-B mode flags == $300", ((p.State.Get(F("ModeFlag0"))) | (p.State.Get(F("ModeFlag5")) << 5) | (p.State.Get(F("ModeFlag8")) << 8)) == 0x300);
+        Check("all-B difficulty == 3 (outside the 0-2 menu range - part of why all-B misbehaves)", p.State.Get(F("Difficulty")) == 3);
 
         // A truly zeroed state must produce something else.
         var zero = new GameState();
@@ -82,11 +84,12 @@ public static class SelfTests
         {
             Build("zero state", s => { }),
             Build("all fields max", s => { foreach (var f in FieldTable.All) s.Set(f, f.Mask); }),
-            Build("eng5 gb4 tir3 arm2 boost1, 5000cr, race4, car2, diff1", s =>
+            Build("eng5 gb4 tir3 boost2, credits 5000 thousand = $5,000,000, race4, paint2, owned Jump+Warp", s =>
             {
                 s.Set(F("P1Engine"), 5); s.Set(F("P1Gearbox"), 4); s.Set(F("P1Tires"), 3);
-                s.Set(F("P1Armor"), 2); s.Set(F("P1Boost"), 1); s.Set(F("P1Credits"), 5000);
-                s.Set(F("Race"), 4); s.Set(F("P1CarModel"), 2); s.Set(F("P1Difficulty"), 1);
+                s.Set(F("P1Boost"), 2); s.Set(F("P1Jump"), 1); s.Set(F("P1Warp"), 1);
+                s.Set(F("P1Credits"), 5000);
+                s.Set(F("Race"), 4); s.Set(F("P1Paint"), 2);
             }),
         };
 
@@ -107,14 +110,74 @@ public static class SelfTests
 
         static string GoldenFor(string name) => name switch
         {
-            "zero state" => "B7C2 3FR1 6BR9 B6R1 3BB2 Q",
-            "all fields max" => "MF9L K7XN GMXC MGXN JBBY V",
-            "eng5 gb4 tir3 arm2 boost1, 5000cr, race4, car2, diff1" => "D7C2 3FR1 5N0S CXZM 3BBJ R",
+            "zero state" => "B722 3FR1 6H89 B6R1 3BBW Q",
+            "all fields max" => "MFLL K7XN G5DC MGXN JBB4 V",
+            "eng5 gb4 tir3 boost2, credits 5000 thousand = $5,000,000, race4, paint2, owned Jump+Warp" => "D722 3FR1 5QHS HYHP 3BBG R",
             _ => throw new InvalidOperationException("no golden vector registered for " + name),
         };
 
         static bool StateEquals(GameState a, GameState b) =>
             FieldTable.All.All(f => a.Get(f) == b.Get(f));
+    }
+
+    /// <summary>
+    /// The three published world-of-nintendo codes, in the game's own 19-char
+    /// barcode form (17 payload + 2 checksum; the two pad symbols of the full
+    /// 21-char form are omitted). Each must checksum-validate and decode to a
+    /// sensible state — they are the evidence that (a) the 19-char form is the
+    /// minimal spelling of the same password and (b) $03DC bits 8-9 carry the
+    /// difficulty (the "Hard" code says 2, the "Medium" code 1, the 2-player code 0).
+    /// </summary>
+    static void TestPublishedCodes()
+    {
+        // Final Stage (Kraz), 1P Full, HARD, max upgrades.
+        var kraz = PasswordCodec.Parse("0MDW 3FJ6 R3ZT MR16 L58");
+        Check("published Kraz code validates (19-char form)", kraz.ChecksumMatches,
+            $"stored ${kraz.StoredChecksum:X3} vs computed ${kraz.ComputedChecksum:X3}");
+        Check("published Kraz code: difficulty = Hard (2)", kraz.State.Get(F("Difficulty")) == 2,
+            kraz.State.Get(F("Difficulty")).ToString());
+        Check("published Kraz code: P1 money $6,808,000 / P2 $6,808,000 (word-key credits proof)",
+            GameLimits.CreditsToMoney(kraz.State.Get(F("P1Credits"))) == 6_808_000
+            && GameLimits.CreditsToMoney(kraz.State.Get(F("P2Credits"))) == 6_808_000,
+            $"{GameLimits.CreditsToMoney(kraz.State.Get(F("P1Credits"))):N0}");
+        Check("published Kraz code: race 42 = system Kraz ($04:A240)",
+            Program.SystemOfRace(kraz.State.Get(F("Race"))) == "Kraz",
+            Program.SystemOfRace(kraz.State.Get(F("Race"))) ?? "null");
+        Check("published Kraz code: full form re-encodes identically",
+            PasswordCodec.Generate(kraz.State) == PasswordCodec.Format(kraz.Symbols));
+
+        // Stage 2 (Zosma), 1P Full, MEDIUM, max upgrades.
+        var zosma = PasswordCodec.Parse("CTDW 3FR1 83ZT MR16 VX6");
+        Check("published Zosma code validates (19-char form)", zosma.ChecksumMatches,
+            $"stored ${zosma.StoredChecksum:X3} vs computed ${zosma.ComputedChecksum:X3}");
+        Check("published Zosma code: difficulty = Medium (1)", zosma.State.Get(F("Difficulty")) == 1,
+            zosma.State.Get(F("Difficulty")).ToString());
+        Check("published Zosma code: race 3 = system Zosmar ($04:A240)",
+            Program.SystemOfRace(zosma.State.Get(F("Race"))) == "Zosmar",
+            Program.SystemOfRace(zosma.State.Get(F("Race"))) ?? "null");
+
+        // 2-player setup.
+        var two = PasswordCodec.Parse("0G1Y VSNH WYMS FNGX 9BL");
+        Check("published 2-player code validates (19-char form)", two.ChecksumMatches,
+            $"stored ${two.StoredChecksum:X3} vs computed ${two.ComputedChecksum:X3}");
+        Check("published 2-player code: difficulty = Easy (0)", two.State.Get(F("Difficulty")) == 0,
+            two.State.Get(F("Difficulty")).ToString());
+        Check("published 2-player code: P1 $3,112,000 / P2 $145,000 (word-key credits proof)",
+            GameLimits.CreditsToMoney(two.State.Get(F("P1Credits"))) == 3_112_000
+            && GameLimits.CreditsToMoney(two.State.Get(F("P2Credits"))) == 145_000,
+            $"{GameLimits.CreditsToMoney(two.State.Get(F("P1Credits"))):N0}/{GameLimits.CreditsToMoney(two.State.Get(F("P2Credits"))):N0}");
+
+        // The two forms are the same password: pad symbols 17-18 are always 0,
+        // so inserting/removing them must not change the decoded state or checksum.
+        foreach (var p in new[] { kraz, zosma, two })
+        {
+            var full = PasswordCodec.Format(p.Symbols);
+            var min = PasswordCodec.FormatMinimal(p.Symbols);
+            Check($"19/21 equivalence: {min}", PasswordCodec.IsValid(min) && PasswordCodec.IsValid(full));
+            var fromMin = PasswordCodec.Parse(min);
+            Check($"  same state both ways: {min}",
+                FieldTable.All.All(f => fromMin.State.Get(f) == p.State.Get(f)));
+        }
     }
 
     static void TestRoundTrip()
@@ -162,11 +225,11 @@ public static class SelfTests
         try { new GameState().SetInput(F("P1Engine"), 6); } catch (ArgumentOutOfRangeException) { threw = true; }
         Check("SetInput rejects engine 6 (game max 5; 6+ reads past the stat table)", threw);
         threw = false;
-        try { new GameState().SetInput(F("P1Difficulty"), 3); } catch (ArgumentOutOfRangeException) { threw = true; }
-        Check("SetInput rejects difficulty 3 (menu has EASY/MEDIUM/HARD only)", threw);
+        try { new GameState().SetInput(F("P1Paint"), 7); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check("SetInput rejects paint 7 (paintshop has 7 colours, codes 0-6)", threw);
         threw = false;
-        try { new GameState().SetInput(F("P1CarModel"), 4); } catch (ArgumentOutOfRangeException) { threw = true; }
-        Check("SetInput rejects car 4 (4 selectable cars; higher indexes junk shapes)", threw);
+        try { new GameState().SetInput(F("P1Boost"), 6); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check("SetInput rejects boost level 6 (6-entry table $86:DD4D; 6+ shows 'unknown' in game)", threw);
         threw = false;
         try { new GameState().SetInput(F("P1Engine"), 5); } catch (ArgumentOutOfRangeException) { threw = true; }
         Check("SetInput accepts engine 5 (LV.6, top legal level)", !threw);
