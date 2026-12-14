@@ -1,0 +1,70 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "TG3000 Password: build + selftest",
+            "type": "shell",
+            "command": "make password",
+            "group": "test",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "TG3000 Password: GUI headless test",
+            "type": "shell",
+            "command": "make password-guitest",
+            "group": "test",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "TG3000 Password: run GUI",
+            "type": "shell",
+            "command": "make password-gui",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "TG3000 Password: publish Mac app (osx-arm64 .app)",
+            "type": "shell",
+            "command": "make password-publish",
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "TG3000 Password: publish linux-x64 binary",
+            "type": "shell",
+            "command": "make password-publish RID=linux-x64",
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "TG3000 Password: publish win-x64 binary",
+            "type": "shell",
+            "command": "make password-publish RID=win-x64",
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

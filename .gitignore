@@ -47,3 +47,5 @@ package-lock.json
 .done
 =
 stz
+tools/PasswordGenerator/obj/*
+tools/PasswordGenerator/bin/*

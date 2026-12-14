@@ -80,7 +80,8 @@ TopGear3000/
 │   ├── disasm65816.py      ← Linear dumper (spot checks only, no recursion)
 │   ├── verify_rom.py       ← SHA-1 + checksum validator
 │   ├── extract_spc.py      ← Dump SPC700 audio data
-│   └── gen_header.py       ← Regenerate SNES header bytes
+│   ├── gen_header.py       ← Regenerate SNES header bytes
+│   └── PasswordGenerator/  ← C# password codec + CLI + Avalonia GUI + MCP server (see §Password)
 ├── mcp_server/
 │   ├── server.py           ← Python MCP server for emulator control
 │   ├── lua/
@@ -138,6 +139,55 @@ make
 # 7. Verify output matches original
 make verify
 ```
+
+---
+
+## Password Generator
+
+A cross-platform C# tool that generates and decodes the game's 21-character
+passwords — stage (planet/race), items (engine/gearbox/tires/armor/boost/
+weapons, player 2 too), credits, car and difficulty. The codec is a
+line-for-line port of the game's own bank `$0A` routines, verified against the
+ROM tables by a 43-check self-test battery. Values are clamped to the game's
+own legal ranges (parts LV.1–LV.6, difficulty Easy/Medium/Hard, 4 cars) so a
+password can never produce the glitched-car / cannot-accelerate state that
+out-of-range values cause. Full algorithm spec (field table,
+XOR key, checksum, the all-B password decoded, cheat keywords):
+[docs/game_systems/password_system.md](docs/game_systems/password_system.md).
+
+```bash
+make password        # build + self-test (43 checks) + cheat list
+make password-guitest  # headless Avalonia GUI test (18 checks)
+
+# Generate: planet 5, 6000 credits, max parts, all weapons
+make password-gen ARGS="--planet 5 --credits 6000 --engine 5 --gearbox 5 \
+     --tires 5 --armor 5 --boost --weapons all --car 3 --diff 2"
+
+# Decode any password (also prints the secret keywords when given one)
+dotnet run --project tools/PasswordGenerator -- decode "BBBB BBBB BBBB BBBB BBBB B"
+
+# Open the GUI — stage picker, part levels, equipment checkboxes, green/red
+# checksum verdict, cheat list. Defaults are playable: planet 1, all parts at
+# level 1, 0 credits, nothing unlocked.
+make password-gui
+
+# Single self-contained binary (no .NET install needed on the target)
+make password-publish                # osx-arm64: binary + Tg3kPassword.app bundle
+make password-publish RID=linux-x64  # linux single binary
+make password-publish RID=win-x64    # windows single binary
+```
+
+The published Mac app lands at
+`tools/PasswordGenerator/bin/Release/net10.0/osx-arm64/publish/Tg3kPassword.app`
+— double-clickable, dark-themed, checkered-flag icon. VS Code: **Terminal ▸
+Run Task…** for one-click build/test/GUI/publish of the tool.
+
+`gen` takes `--planet 1-12`, `--race` (raw `$7E:0444` index), `--credits 0-8191`,
+`--engine/--gearbox/--tires/--armor 0-7`, `--boost`, `--weapons 0-31|all|none`,
+`--car 0-7`, `--diff 0-7`, and the same with a `--p2-` prefix for player 2.
+It also runs as an MCP stdio server (`dotnet run --project
+tools/PasswordGenerator -- mcp`; tools `tg3k_generate`, `tg3k_decode`,
+`tg3k_cheats`).
 
 ---
 

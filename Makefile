@@ -22,7 +22,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove dsp4-op00-oracle
+.PHONY: all clean verify disasm check_baserom setup mcp password password-gen password-guitest password-gui password-publish dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove dsp4-op00-oracle
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -248,6 +248,37 @@ disasm: check_baserom
 # Install tools (asar, python deps)
 setup:
 	@bash scripts/setup_tools.sh
+
+# -------------------------------------------------------
+# Top Gear 3000 password generator (C#, cross-platform).
+# Layout mirrors RomPatcherCs: csproj at root, Program.cs + src/.
+password:
+	cd $(TOOLS_DIR)/PasswordGenerator && export MSBUILDDISABLENODEREUSE=1 && dotnet run -- selftest && \
+	dotnet run --no-build -- cheats
+
+# Generate a password directly from make with inline args:
+#   make password-gen ARGS="--planet 5 --credits 6000 --engine 7 --boost --weapons all"
+password-gen:
+	cd $(TOOLS_DIR)/PasswordGenerator && export MSBUILDDISABLENODEREUSE=1 && dotnet run -- gen $(ARGS)
+
+# Headless Avalonia GUI test (drives the real window, no display needed)
+password-guitest:
+	cd $(TOOLS_DIR)/PasswordGenerator && export MSBUILDDISABLENODEREUSE=1 && dotnet run -- guitest
+
+# Run the GUI now (opens the window on this machine)
+password-gui:
+	cd $(TOOLS_DIR)/PasswordGenerator && export MSBUILDDISABLENODEREUSE=1 && dotnet run -- gui
+
+# Publish a single self-contained binary per platform + the macOS .app bundle:
+#   make password-publish                      (osx-arm64 default)
+#   make password-publish RID=linux-x64        (linux, single binary, no bundle)
+#   make password-publish RID=win-x64          (windows, single binary, no bundle)
+RID ?= osx-arm64
+password-publish:
+	cd $(TOOLS_DIR)/PasswordGenerator && export MSBUILDDISABLENODEREUSE=1 && dotnet publish -c Release -r $(RID) -nodeReuse:false && \
+	echo "output: tools/PasswordGenerator/bin/Release/net10.0/$(RID)/publish/"
+
+.PHONY: password password-gen password-guitest password-gui password-publish
 
 # -------------------------------------------------------
 # Start the MCP server
