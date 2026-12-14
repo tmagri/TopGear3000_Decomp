@@ -122,6 +122,7 @@ public static class GuiTests
             var jumpBox = checks.First(c => (c.Content as string) == "Jump");
             var warpBox = checks.First(c => (c.Content as string) == "Warp");
             var infraBox = checks.First(c => (c.Content as string) == "Infra-red");
+            var whiteBox = checks.First(c => (c.Content as string) == "White out");
             jumpBox.IsChecked = true;
             warpBox.IsChecked = true;
             win.DoGenerate();
@@ -133,8 +134,20 @@ public static class GuiTests
             Check("owned Jump decodes back", itemsState.Get(FieldTable.All.First(f => f.Name == "P1Jump")) == 1);
             Check("owned Warp decodes back",
                 itemsState.Get(FieldTable.All.First(f => f.Name == "P1Warp")) == 1);
+            Check("White out stays clear (Infra-red tick must not force it)",
+                itemsState.Get(FieldTable.All.First(f => f.Name == "P1White")) == 0);
+            // Regression for exactly that bug: White out alone must land too.
+            jumpBox.IsChecked = false; warpBox.IsChecked = false;
+            whiteBox.IsChecked = true;
+            win.DoGenerate();
+            WaitFor(() => win.PwText != "—");
+            var whiteState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
+            Check("White out alone decodes back",
+                whiteState.Get(FieldTable.All.First(f => f.Name == "P1White")) == 1
+                && whiteState.Get(FieldTable.All.First(f => f.Name == "P1Infra")) == 0);
             jumpBox.IsChecked = false;
             warpBox.IsChecked = false;
+            whiteBox.IsChecked = false;
 
             // ---- decode round trip -------------------------------------------
             win._decodeBox.Text = win.PwText;
@@ -188,6 +201,28 @@ public static class GuiTests
             Check("custom race 2 reaches the password",
                 customState.Get(FieldTable.All.First(f => f.Name == "Race")) == 2,
                 $"race={customState.Get(FieldTable.All.First(f => f.Name == "Race"))} pw={customPw}");
+
+            // ---- players 1P/2P --------------------------------------------------
+            // Regression: the GUI had no 2-player switch at all, and the game's
+            // own 2-player barcode carries $03DC bits 0+5 ($021).
+            var playersCombo = combos.First(c => (c.Items[0] as string) == "1 player");
+            playersCombo.SelectedIndex = 1;
+            Check("picking 2 players enables the P2 controls",
+                win.GetLogicalDescendants().OfType<ComboBox>()
+                   .First(c => (c.Items[0] as string) == "0 (stock)").IsEnabled);
+            win.DoGenerate();
+            WaitFor(() => win.PwText != "—");
+            var twoState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
+            Check("2-player password encodes mode $021 (bits 0+5)",
+                twoState.Get(FieldTable.All.First(f => f.Name == "ModeFlag0")) == 1
+                && twoState.Get(FieldTable.All.First(f => f.Name == "ModeFlag5")) == 1
+                && Program.PlayersOf(twoState) == 2);
+            playersCombo.SelectedIndex = 0;
+            win.DoGenerate();
+            WaitFor(() => win.PwText != "—");
+            var oneState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
+            Check("switching back to 1P clears the 2P bits",
+                Program.PlayersOf(oneState) == 1);
 
             win.Close();
         }, default).Wait();

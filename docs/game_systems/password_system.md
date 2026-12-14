@@ -90,8 +90,8 @@ Every field value is XORed with `key[bits]` on pack and unpack (§3). Pull/push 
 
 | # | Target RAM | Shift | Bits | Description |
 |---|---|---|---|---|
-| 0 | `$7E:03DC` (bit 0) | 0 | 1 | Mode flag bit 0 |
-| 1 | `$7E:03DC` (bit 5) | 5 | 1 | Mode flag bit 5 |
+| 0 | `$7E:03DC` (bit 0) | 0 | 1 | Mode flag bit 0 — part of the **2-player flag**: the published 2-player code `0G1Y VSNH WYMS FNGX 9BL` sets bits 0+5 (`$021`), every 1P code leaves both clear |
+| 1 | `$7E:03DC` (bit 5) | 5 | 1 | Mode flag bit 5 — the other half of the **2-player flag** (bank `$02:$A2A0` masks `$30` of `$03DC` when deciding whether to initialise P2's part block at race start) |
 | 2 | `$7E:03DC` (bits 8–9) | 8 | 2 | **Difficulty**: 0 = Easy, 1 = Medium, 2 = Hard (options strings `$0A:CCA1`/`$CCB3`/`$CCC5`). PROVEN by the published codes: the "Hard" Kraz code `0MDW 3FJ6 R3ZT MR16 L58` carries 2, the "Medium" Zosma code `CTDW 3FR1 83ZT MR16 VX6` carries 1, the 2-player code `0G1Y VSNH WYMS FNGX 9BL` carries 0. (Earlier "race-mode bits, `$300` = championship" was wrong — the `$05:EADB` ORA citation was data, not code.) |
 | 3 | `$7E:0393` | 0 | 3 | **P1 engine** level 0–5 (LV.1–LV.6; indexes the top-speed tables `$86:DCE1`/`$DCED` at bank `$03:$E2FB`; display getter `$00:9F0A` loads it and `INC`s — the game shows stored+1) |
 | 4 | `$7E:0394` | 0 | 3 | **P1 tires** level 0–5 (LV.1–LV.6; 6-entry grip table `$86:DD41`, bank `$03:$E32F`; display getter `$00:9F0F`) |
@@ -101,9 +101,9 @@ Every field value is XORed with `key[bits]` on pack and unpack (§3). Pull/push 
 | 8 | `$7E:0398` | 0 | 1 | P1 owns **Jump** (shop item 7) |
 | 9 | `$7E:0399` | 0 | 1 | P1 owns **Attractor** (shop item 8) |
 | 10 | `$7E:039A` | 0 | 1 | P1 owns **Warp** (shop item 9) |
-| 11 | `$7E:039B` | 0 | 1 | P1 owns **Infra-red** (shop item 10) |
-| 12 | `$7E:039B` | 0 | 1 | P1 *unused* duplicate — the ROM table reads the same `$039B` bit again; there is no 7th shop item, so this slot has no game effect beyond mirroring Infra-red |
-| 13 | `$7E:039C` | 0 | 1 | P1 owns **White out** (shop item 11) |
+| 11 | `$7E:039B` | 0 | 1 | P1 owns **White out** (shop item 11) — the status drawer's getter for the White out row reads `$039B` (`$00:9F38` via dispatch `$00:9EEA`) |
+| 12 | `$7E:039B` | 0 | 1 | P1 duplicate `$039B` stream slot — the ROM table reads the byte twice; on decode the **last** duplicate wins, so this slot is shadowed by the White out entry (see the note below) |
+| 13 | `$7E:039C` | 0 | 1 | P1 owns **Infra-red** (shop item 10; the Infra-red row's getter `$00:9F34` reads `$039C`) |
 | 14 | `$7E:038E` | 0 | 13 | **P1 money in THOUSANDS of dollars**: after unpack, ram = `bits ^ $ABDF & $1FFF` — the field's XOR key is the 16-bit word `$ABDF` (both `EOR $BC3D,Y` sites run with M=16, so a 13-bit field consumes key bytes 13 AND 14), and the game displays the value ×1000 via the BCD converters (`$0A:BF4E` pack-side BCD→binary at `$BE92`; accept side `$0A:BF76` + `$BEA3` binary→BCD, then ×1000 as repeated-add of the `$0A:CABA` multiplier words). So 0 → $2,816,000 baseline, 8191 → $5,375,000, max useful store 5000-8191 for millions. Race winnings then add on top in BCD |
 | 15 | `$7E:0392` | 0 | 3 | **P1 paint** colour 0–6 (7 options in the paintshop; shop buy handler `$00:9310`; display getter `$00:9F23`; sent to the DSP-4 alongside the shape table `$85:A118`, bank `$02:$A5E0`) |
 | 16 | `$7E:03C2` | 0 | 3 | P2 engine level 0–5 (game copies P1's `$0393` here at 2P race start, bank `$02:$A2AB`) |
@@ -114,21 +114,21 @@ Every field value is XORed with `key[bits]` on pack and unpack (§3). Pull/push 
 | 21 | `$7E:03C7` | 0 | 1 | P2 owns Jump |
 | 22 | `$7E:03C8` | 0 | 1 | P2 owns Attractor |
 | 23 | `$7E:03C9` | 0 | 1 | P2 owns Warp |
-| 24 | `$7E:03CA` | 0 | 1 | P2 owns Infra-red |
-| 25 | `$7E:03CA` | 0 | 1 | P2 *unused* duplicate (same `$03CA` bit as Infra-red) |
-| 26 | `$7E:03CB` | 0 | 1 | P2 owns White out |
+| 24 | `$7E:03CA` | 0 | 1 | P2 owns **White out** (mirrors P1's `$039B` at +$2F) |
+| 25 | `$7E:03CA` | 0 | 1 | P2 duplicate `$03CA` stream slot (shadowed by the White out entry on decode) |
+| 26 | `$7E:03CB` | 0 | 1 | P2 owns **Infra-red** (mirrors P1's `$039C` at +$2F) |
 | 27 | `$7E:03BD` | 0 | 13 | **P2 money in thousands of dollars**, same 16-bit word key `$ABDF` |
 | 28 | `$7E:03C1` | 0 | 3 | P2 paint colour 0–6 (read alongside `$85:A118` like P1's, bank `$02:$A60E`) |
 | 29 | `$7E:0444` | 0 | 6 | Race / championship progress index 0-46. The 12 championship systems start at races 0, 3, 7, 11, 15, 20, 24, 28, 32, 35, 39, 42 — the group starts of the race→system table `$04:A240` (47 entries; user-verified: race 24 shows SYSTEM MIRAM, race 42 KRAZ, race 3 ZOSMAR). The planet-warp cheats write exactly these values |
 
 > [!NOTE]
-> Entries 11/12 share `$7E:039B` and entries 24/25 share `$7E:03CA`, both with shift 0 — the ROM table genuinely lists those bytes twice. **These duplicated entries are not two separately-settable slots**: both reads land on the same storage bit. The second read is the "unused" 6th equipment slot visible in the game's HUD (it lights whenever Infra-red's bit is set — the "all weapons incl. unused" effect of setting every bit). The shop's own menu pointer table at `$00:B371` has exactly **six** special items after the parts — Boost, Jump, Attractor, Warp, Infra-red, White out (+ Posts/Cool/Crisp/Clear/EXIT UI rows) — so `$0397`'s 3-bit field and the five distinct bits below it map one-to-one onto that list.
+> Entries 11/12 share `$7E:039B` and entries 24/25 share `$7E:03CA`, both with shift 0 — the ROM table genuinely lists those bytes twice. On **decode entry 11/24 wins** (the unpack at `$0A:BAFF` walks the table **backward**, so the *first* duplicate is stored *last* and overwrites the second; our C# Parse walks the same way). Proven by user-tested password `CV22 31P7 X08J 62NG SXC`: `$039B` stream bits 1 then 0, `$039C` 0 — the game lit **White out** only, i.e. entry 11's value survived. So entry 12/25 carries no settable state of its own (it packs the same `$039B` bit and is discarded on decode). The shop's own menu pointer table at `$00:B371` has exactly **six** special items after the parts — Boost, Jump, Attractor, Warp, Infra-red, White out (+ Posts/Cool/Crisp/Clear/EXIT UI rows) — and the status drawer pairs those rows with getters via dispatch table `$00:9EEA`: `$9F30/$9F2C/$9F28/$9F34/$9F38` read `$0398/$0399/$039A/$039C/$039B` = Jump, Attractor, Warp, **Infra-red, White out**. Note the last two are in **menu order, not RAM order** — `$039B` is White out and `$039C` is Infra-red.
 
 > [!IMPORTANT]
 > **P2's save block mirrors P1's at a constant +$2F stride** (`$038E→$03BD`, `$0392→$03C1`, `$0393→$03C2`, … `$039C→$03CB`), proven by: bank `$02:$A2AB` copying `$0393→$03C2` (engine) and `$0395→$03C4` (gearbox) when starting a 2-player race; bank `$03:$E455/$E46B` feeding `$03C2` and `$03C6` through the same stat tables as P1; and the bank `$04:$A536–$A54D` equipment cheat writing `{boost, w1, w2, w5}` symmetrically on both sides (`$0398/$0399/$039A/$039C` and `$03C7/$03C8/$03C9/$03CB`). Entry 20 is therefore P2 **armor**, not a 3-bit boost, and `$03C7` is P2 **boost**.
 
 > [!WARNING]
-> **Field identities were corrected four times on 2026-12-14** after in-game testing of generated passwords. First pass: `$0392` was mislabelled "car model" (it is **paint**) and `$0393` "difficulty" (it is **engine**) — the getters at `$00:9F0A–$9F27` all `INC` before display. Second pass: `$0396`/`$0397` were swapped (armor is `$0396`; `$0397` is the 3-bit **boost level** — the shop's 6th upgrade with its own 6-entry stat table `$86:DD4D`). Third pass: the five 1-bit fields `$0398–$039C` are not "weapon slots" but the **owned special items** Jump / Attractor / Warp / Infra-red / White out — proven by the shop menu's own pointer table at `$00:B371` listing exactly those six specials in RAM order. In-game evidence: pw `B7C2 3FR1 6CYS CW1Y BBB5 Q` (boost level 2 stored, only Jump owned) displayed "Boost and Jump active"; pw `B7C2 3FR1 5VX2 M5MJ BBB0 Q` (all five bits set) displayed "all weapons incl. unused active"; pw `B7C2 3FR1 3BR9 BKL2 BBB8 Q` (boost stored 7, nothing owned) showed boost "unknown at 7" with all slots inactive. **Fourth pass (final): the 2-bit `$03DC` bits 8–9 field IS the difficulty** (see the field table above), re-proven via the published fan codes after the earlier "race-mode" reading was traced to a bogus citation (`$05:EADB` is a data table, not the ORA site). The password carries no car model — car choice lives in the car-select screen (names at `$0A:CE6C`+; the `A B C D` string at `$0A:CE5B` belongs to that screen, not paint). Field order, widths and addresses were never changed — only the labels moved.
+> **Field identities were corrected five times on 2026-12-14** after in-game testing of generated passwords. First pass: `$0392` was mislabelled "car model" (it is **paint**) and `$0393` "difficulty" (it is **engine**) — the getters at `$00:9F0A–$9F27` all `INC` before display. Second pass: `$0396`/`$0397` were swapped (armor is `$0396`; `$0397` is the 3-bit **boost level** — the shop's 6th upgrade with its own 6-entry stat table `$86:DD4D`). Third pass: the five 1-bit fields `$0398–$039C` are not "weapon slots" but the **owned special items** Jump / Attractor / Warp / Infra-red / White out — proven by the shop menu's own pointer table at `$00:B371` listing exactly those six specials in RAM order. In-game evidence: pw `B7C2 3FR1 6CYS CW1Y BBB5 Q` (boost level 2 stored, only Jump owned) displayed "Boost and Jump active"; pw `B7C2 3FR1 5VX2 M5MJ BBB0 Q` (all five bits set) displayed "all weapons incl. unused active"; pw `B7C2 3FR1 3BR9 BKL2 BBB8 Q` (boost stored 7, nothing owned) showed boost "unknown at 7" with all slots inactive. **Fourth pass**: the 2-bit `$03DC` bits 8–9 field IS the difficulty (re-proven via the published fan codes), and the **2-player switch is `$03DC` bits 0+5** (published 2P code sets both; bank `$02:$A2A0` masks `$30`). **Fifth pass (final): `$039B`/`$039C` were swapped** — the status drawer's dispatch table `$00:9EEA` pairs the shop rows with getters `$9F34`→`$039C` (Infra-red) and `$9F38`→`$039B` (White out); user-tested password `CV22 31P7 X08J 62NG SXC` (encoded `$039B`=1, `$039C`=0) lit **White out** in-game, confirming the getter order. The password carries no car model — car choice lives in the car-select screen (names at `$0A:CE6C`+; the `A B C D` string at `$0A:CE5B` belongs to that screen, not paint). Field order, widths and addresses were never changed — only the labels moved.
 
 ### Game-legal value ranges
 
@@ -137,7 +137,7 @@ The bitstream can carry any value that fits a field's width, but the game only e
 | Field | Legal range | Evidence |
 |---|---|---|
 | Engine/tires/gearbox/armor/boost (`$0393`–`$0397`, P2 +$2F) | 0–5 | each indexes a 6-entry stat table (boost's is `$86:DD4D`, referenced bank `$03:$E33F`/`$E499`); level displays as stored+1 (bank `$00:$9F0A` helpers `INC` before display), so 0–5 = LV.1–LV.6. Boost stored 6–7 displays as "unknown" in-game (user-verified) |
-| Owned items (`$0398`–`$039C`, P2 +$2F) | bit per item | 1 = owned; five distinct items (Jump, Attractor, Warp, Infra-red, White out); the duplicated `$039B` read adds no 6th item |
+| Owned items (`$0398`–`$039C`, P2 +$2F) | bit per item | 1 = owned; five distinct items — Jump=`$0398`, Attractor=`$0399`, Warp=`$039A`, Infra-red=`$039C`, White out=`$039B` (menu order ≠ RAM order for the last two; see the note on entries 11/12) |
 | Paint (`$0392`/`$03C1`) | 0–6 | 7 options in the paintshop (user-verified; the `A B C D` string at `$0A:CE5B` is the car-select screen's four car slots) |
 | Money | $0 – $8,191,000 | credits field = dollars-in-thousands (word-keyed, see entry 14); 0 displays as the $2,816,000 baseline |
 | Race/progress (`$0444`) | 0–46 | 6-bit field; 47 races; system groups start at 0,3,7,…,42 |

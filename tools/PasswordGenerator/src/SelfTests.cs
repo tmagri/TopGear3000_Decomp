@@ -166,6 +166,53 @@ public static class SelfTests
             GameLimits.CreditsToMoney(two.State.Get(F("P1Credits"))) == 3_112_000
             && GameLimits.CreditsToMoney(two.State.Get(F("P2Credits"))) == 145_000,
             $"{GameLimits.CreditsToMoney(two.State.Get(F("P1Credits"))):N0}/{GameLimits.CreditsToMoney(two.State.Get(F("P2Credits"))):N0}");
+        Check("published 2-player code: 2P flag = $03DC bits 0+5 ($021)",
+            Program.PlayersOf(two.State) == 2
+            && two.State.Get(F("ModeFlag0")) == 1 && two.State.Get(F("ModeFlag5")) == 1);
+        Check("published 1P codes carry no 2P flag",
+            Program.PlayersOf(kraz.State) == 1 && Program.PlayersOf(zosma.State) == 1);
+        // Generating the same state with Players=2 must reproduce the game's
+        // own barcode byte-for-byte.
+        var twoRegen = new GameState();
+        foreach (var f in FieldTable.All) twoRegen.Set(f, two.State.Get(f));
+        Check("regenerating the 2P state reproduces the published barcode",
+            PasswordCodec.GenerateMinimal(twoRegen) == PasswordCodec.FormatMinimal(two.Symbols),
+            PasswordCodec.GenerateMinimal(twoRegen));
+
+        // Regression (2026-12-14, user report on CV22 31P7 X08J 62NG SXC): the
+        // codec used to name $039B "Infra-red" and $039C "White out". The
+        // game's status drawer ($00:9EB5 JSR ($9EEA,X)) pairs the shop rows
+        // (table $00:B371) with getters in the order $9F30/$9F2C/$9F28/
+        // $9F34/$9F38 = $0398/$0399/$039A/$039C/$039B, i.e. Jump=$0398,
+        // Attractor=$0399, Warp=$039A, INFRA-RED=$039C, WHITE OUT=$039B.
+        // CV22… has first-$039B stream bit 1, second 0, $039C 0 — and the
+        // game showed White out ON with Infra-red OFF, proving both the swap
+        // AND the duplicate law: the unpack walks the table backward, so the
+        // FIRST $039B entry (the P1White slot) is stored last and wins.
+        var cv22 = PasswordCodec.Parse("CV22 31P7 X08J 62NG SXC");
+        Check("CV22 (user-tested): checksum valid", cv22.ChecksumMatches,
+            $"stored ${cv22.StoredChecksum:X3} vs computed ${cv22.ComputedChecksum:X3}");
+        Check("CV22: encoded White out = $039B bit 1 (the user saw White out active)",
+            cv22.State.Get(F("P1White")) == 1, cv22.State.Get(F("P1White")).ToString());
+        Check("CV22: encoded Infra-red ($039C) = 0 (the user saw it off)",
+            cv22.State.Get(F("P1Infra")) == 0, cv22.State.Get(F("P1Infra")).ToString());
+        Check("CV22: Jump+Attractor owned, Warp clear",
+            cv22.State.Get(F("P1Jump")) == 1 && cv22.State.Get(F("P1Attract")) == 1
+            && cv22.State.Get(F("P1Warp")) == 0);
+
+        // Tick-identity law: naming an item must put its bit in the byte the
+        // game's own getter reads, so generating "only Infra-red" and decoding
+        // must light $039C — and White out must stay dark.
+        var onlyInfra = new GameState();
+        Program.ApplyOwned(onlyInfra, Program.P1Owned, 0b01000);
+        var onlyInfraPw = PasswordCodec.Parse(PasswordCodec.Generate(onlyInfra));
+        Check("ticking ONLY Infra-red sets $039C (getter $00:9F34), not $039B",
+            onlyInfraPw.State.Get(F("P1Infra")) == 1 && onlyInfraPw.State.Get(F("P1White")) == 0);
+        var onlyWhite = new GameState();
+        Program.ApplyOwned(onlyWhite, Program.P1Owned, 0b10000);
+        var onlyWhitePw = PasswordCodec.Parse(PasswordCodec.Generate(onlyWhite));
+        Check("ticking ONLY White out sets $039B (getter $00:9F38), not $039C",
+            onlyWhitePw.State.Get(F("P1White")) == 1 && onlyWhitePw.State.Get(F("P1Infra")) == 0);
 
         // The two forms are the same password: pad symbols 17-18 are always 0,
         // so inserting/removing them must not change the decoded state or checksum.

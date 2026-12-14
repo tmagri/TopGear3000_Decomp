@@ -178,9 +178,10 @@ make password-gen ARGS="--planet 5 --credits 6000000 --engine 5 --gearbox 5 \
 dotnet run --project tools/PasswordGenerator -- decode "BBBB BBBB BBBB BBBB BBBB B"
 dotnet run --project tools/PasswordGenerator -- decode "0MDW 3FJ6 R3ZT MR16 L58"
 
-# Open the GUI — system picker, difficulty picker, part levels (incl. Boost),
-# paint colours 1-7, owned-item checkboxes, green/red checksum verdict, cheat
-# list. Defaults are playable: Merak (system 1), Easy, stock parts, $0.
+# Open the GUI — system picker, players 1/2, difficulty picker, part levels
+# (incl. Boost), paint colours 1-7, owned-item checkboxes, green/red checksum
+# verdict, cheat list. Defaults are playable: Merak (system 1), 1P, Easy,
+# stock parts, $0.
 make password-gui
 
 # Single self-contained binary (no .NET install needed on the target)
@@ -196,7 +197,8 @@ Run Task…** for one-click build/test/GUI/publish of the tool.
 
 `gen` takes `--planet 1-12`, `--race 0-46` (raw `$7E:0444` index),
 `--credits 0-8191000` (real dollars),
-`--diff 0-2` (Easy/Medium/Hard), `--engine/--gearbox/--tires/--armor/--boost 0-5`,
+`--diff 0-2` (Easy/Medium/Hard), `--players 1|2` (2 encodes `$03DC` bits 0+5 `$021`,
+the game's own 2-player flag), `--engine/--gearbox/--tires/--armor/--boost 0-5`,
 `--paint 1-7`, `--owned 0-31|all|none` (bit0 Jump, 1 Attractor, 2 Warp, 3
 Infra-red, 4 White out), and the same with a `--p2-` prefix for player 2.
 It also runs as an MCP stdio server (`dotnet run --project

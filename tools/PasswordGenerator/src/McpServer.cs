@@ -133,6 +133,7 @@ public static class McpServer
         var st = new GameState();
         int? race = null;
         int mode = 0;
+        bool playersSet = false;
 
         static Field F(string name) => FieldTable.All.First(f => f.Name == name);
         static int Int(JsonObject a, string key, int? fallback = null)
@@ -178,12 +179,22 @@ public static class McpServer
         if (race.HasValue) st.Set(F("Race"), race.Value);
         if (args["difficulty"] is JsonValue dv && dv.TryGetValue<int>(out var diffVal))
             st.SetInput(F("Difficulty"), diffVal);   // 0 Easy / 1 Medium / 2 Hard
+        if (args["players"] is JsonValue pv && pv.TryGetValue<int>(out var playersVal))
+        {
+            if (playersVal is not (1 or 2)) throw new FormatException("players must be 1 or 2");
+            // The game's own 2-player barcode carries $03DC bits 0+5 ($021).
+            mode = (playersVal == 2 ? 0x21 : 0x00) | (st.Get(F("Difficulty")) << 8);
+            st.Set(F("ModeFlag0"), mode & 1);
+            st.Set(F("ModeFlag5"), (mode >> 5) & 1);
+            playersSet = true;
+        }
         if (args["mode"] is JsonValue mv && mv.TryGetValue<int>(out var rawMode))
         {
             mode = rawMode;
             st.Set(F("ModeFlag0"), mode & 1);
             st.Set(F("ModeFlag5"), (mode >> 5) & 1);
             st.Set(F("Difficulty"), (mode >> 8) & 3);
+            playersSet = false;   // raw mode overrides the players shortcut
         }
 
         string pw = PasswordCodec.Generate(st);
@@ -192,6 +203,7 @@ public static class McpServer
             ["password"] = pw,
             ["password_minimal"] = PasswordCodec.GenerateMinimal(st),   // 19-char form the game prints
             ["difficulty"] = st.Get(F("Difficulty")),
+            ["players"] = Program.PlayersOf(st),
             ["race"] = st.Get(F("Race")),
             ["money"] = GameLimits.CreditsToMoney(st.Get(F("P1Credits"))),
             ["engine"] = st.Get(F("P1Engine")),
@@ -226,6 +238,7 @@ public static class McpServer
             ["stored_checksum"] = p.StoredChecksum,
             ["computed_checksum"] = p.ComputedChecksum,
             ["race"] = p.State.Get(FieldTable.All.First(f => f.Name == "Race")),
+            ["players"] = Program.PlayersOf(p.State),
             ["difficulty"] = p.State.Get(FieldTable.All.First(f => f.Name == "Difficulty")),
             ["p1_money"] = GameLimits.CreditsToMoney(p.State.Get(FieldTable.All.First(f => f.Name == "P1Credits"))),
             ["p2_money"] = GameLimits.CreditsToMoney(p.State.Get(FieldTable.All.First(f => f.Name == "P2Credits"))),
@@ -322,6 +335,7 @@ public static class McpServer
                     ["armor"] = new JsonObject { ["type"] = "integer", ["description"] = "Armor level 0-5 (LV.1-LV.6)" },
                     ["paint"] = new JsonObject { ["type"] = "integer", ["description"] = "P1 paint colour 1-7" },
                     ["difficulty"] = new JsonObject { ["type"] = "integer", ["description"] = "0 Easy / 1 Medium / 2 Hard ($7E:03DC bits 8-9)" },
+                    ["players"] = new JsonObject { ["type"] = "integer", ["description"] = "1 or 2. 2 encodes $03DC bits 0+5 ($021) like the game's own 2-player barcode and enables P2 fields" },
                     ["mode"] = new JsonObject { ["type"] = "integer", ["description"] = "Raw $7E:03DC bits 0-9 (overrides difficulty)" },
                     ["p2_credits"] = new JsonObject { ["type"] = "integer", ["description"] = "P2 money in real dollars 0-8,191,000" },
                     ["p2_engine"] = new JsonObject { ["type"] = "integer", ["description"] = "P2 engine 0-5" },

@@ -110,6 +110,7 @@ public static class Program
         var st = new GameState();
         int? race = null, mode = null, diff = null;
         string? owned = null, p2owned = null;
+        int? players = null;
 
         for (int i = 0; i < a.Length; i++)
         {
@@ -129,6 +130,7 @@ public static class Program
                 case "--paint":    st.SetInput(F("P1Paint"), Val() - 1); break;   // user-facing 1-7, stored 0-6
                 case "--owned":    owned = a[++i]; break;
                 case "--diff":     diff = Val(); break;
+                case "--players":  players = Val(); break;
                 case "--mode":     mode = Val(); break;
 
                 case "--p2-credits":  st.SetInput(F("P2Credits"), GameLimits.MoneyToCredits(Val())); break;
@@ -145,6 +147,17 @@ public static class Program
 
         if (race.HasValue) st.Set(F("Race"), race.Value);
         if (diff.HasValue) st.SetInput(F("Difficulty"), diff.Value);
+        if (players.HasValue)
+        {
+            if (players.Value is not (1 or 2)) throw new FormatException("--players must be 1 or 2");
+            // The game's own 2-player barcode carries $03DC bits 0+5 ($021);
+            // SetMode also re-encodes difficulty, so pass it through.
+            SetMode(st, (players.Value == 2 ? 0x21 : 0x00) | ((mode ?? (diff << 8)) ?? 0));
+        }
+        else if (diff.HasValue && !mode.HasValue)
+        {
+            SetMode(st, diff.Value << 8);
+        }
         if (mode.HasValue) SetMode(st, mode.Value);
 
         ApplyOwnedFromSpec(st, P1Owned, owned);
@@ -173,6 +186,11 @@ public static class Program
     };
 
     static int GetMode(GameState st) => (st.Get(F("ModeFlag0")) << 0) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8);
+
+    /// <summary>1 or 2 from the mode bits ($03DC bits 0+5 = 2P, per the game's
+    /// own published 2-player barcode; anything else reads as 1P).</summary>
+    internal static int PlayersOf(GameState st) =>
+        ((st.Get(F("ModeFlag0")) & 1) != 0 && (st.Get(F("ModeFlag5")) & 1) != 0) ? 2 : 1;
 
     static void SetMode(GameState st, int mode)
     {
@@ -213,9 +231,12 @@ public static class Program
         ApplyOwned(st, fields, mask);
     }
 
-    // Owned-item fields in mask-bit order (ROM table order). P1Unused/P2Unused
-    // are the ROM field table's duplicated $039B/$03CA entries — they share
-    // Infra-red's storage bit and are never set directly.
+    // Owned-item fields in shop-menu order ($00:B371): bit0 Jump ($0398),
+    // 1 Attractor ($0399), 2 Warp ($039A), 3 Infra-red ($039C), 4 White out
+    // ($039B). NOTE the RAM order differs from the menu order for the last
+    // two — proven by the status drawer's dispatch table $00:9EEA. The ROM
+    // field table's duplicate $039B stream entry is decoded as P1UnusedInfra
+    // and is shadowed by the White out slot (last duplicate wins). bit and are never set directly.
     internal static readonly string[] P1Owned = { "P1Jump", "P1Attract", "P1Warp", "P1Infra", "P1White" };
     internal static readonly string[] P2Owned = { "P2Jump", "P2Attract", "P2Warp", "P2Infra", "P2White" };
 
@@ -279,6 +300,7 @@ public static class Program
         int o2 = OwnedMask(st, P2Owned);
         Console.WriteLine($"  owned items: {OwnedNames(o2)} [{Convert.ToString(o2, 2).PadLeft(5, '0')}]");
         Console.WriteLine($"Race/progress   : {st.Get(F("Race"))} ($7E:0444{(SystemOfRace(st.Get(F("Race"))) is { } sys ? $", system {sys}" : "")})");
+        Console.WriteLine($"Players         : {PlayersOf(st)} ({(PlayersOf(st) == 2 ? "split screen, $03DC bits 0+5" : "$03DC bits 0+5 clear")})");
         int diff = st.Get(F("Difficulty"));
         Console.WriteLine($"Difficulty      : {(diff < DifficultyNames.Length ? DifficultyNames[diff] : $"out of range {diff}")} ($7E:03DC bits 8-9, raw mode ${GetMode(st):X3})");
         if (pw != null) Console.WriteLine();

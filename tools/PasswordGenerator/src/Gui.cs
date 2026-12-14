@@ -125,6 +125,7 @@ public class MainWindow : Window
 
     // ---- controls ------------------------------------------------------------
     readonly ComboBox _stage = new() { MinWidth = 260 };
+    readonly ComboBox _players = new() { MinWidth = 120 };
     readonly ComboBox _diff = new() { MinWidth = 120 };
     readonly TextBox _raceBox = new() { MinWidth = 80, PlaceholderText = "0-63" };
     readonly StackPanel _raceRow;
@@ -193,6 +194,7 @@ public class MainWindow : Window
         Foreground = Ink;
 
         _decodeVerdict.Child = _decodeVerdictText;
+        UpdateP2Enabled();
 
         _stage.Items.Add("New game (fresh championship)");
         for (int i = 0; i < PlanetNames.Length; i++)
@@ -215,6 +217,7 @@ public class MainWindow : Window
         stageRow.Children.Add(new TextBlock { Text = "Stage:", Width = 110, VerticalAlignment = VerticalAlignment.Center, Foreground = Ink });
         stageRow.Children.Add(_stage);
         panel.Children.Add(stageRow);
+        panel.Children.Add(PlayersRow());
         panel.Children.Add(LabeledRow("Difficulty:", _diff, "Easy / Medium / Hard ($7E:03DC bits 8-9)", _diff));
         panel.Children.Add(_raceRow);
 
@@ -226,13 +229,20 @@ public class MainWindow : Window
         panel.Children.Add(PairRow("Boost:", _p1Boost, "Paint:", _p1Paint));
         panel.Children.Add(EquipRow(_p1Jump, _p1Attract, _p1Warp, _p1Infra, _p1White));
 
-        panel.Children.Add(Header2("Player 2 (2-player split screen)"));
+        panel.Children.Add(Header2("Player 2 (enabled by Players: 2)"));
+        var p2MoneyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        p2MoneyRow.Children.Add(new TextBlock { Text = "Money:", Width = 110, VerticalAlignment = VerticalAlignment.Center, Foreground = Ink });
+        p2MoneyRow.Children.Add(_p2Credits);
+        p2MoneyRow.Children.Add(new TextBlock { Text = "(P2 real dollars)", VerticalAlignment = VerticalAlignment.Center, Foreground = InfoText });
+        panel.Children.Add(p2MoneyRow);
         panel.Children.Add(PairRow("Engine:", _p2Engine, "Gearbox:", _p2Gearbox));
         panel.Children.Add(PairRow("Tires:", _p2Tires, "Armor:", _p2Armor));
         panel.Children.Add(PairRow("Boost:", _p2Boost, "Paint:", _p2Paint));
         panel.Children.Add(EquipRow(_p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White));
 
-        panel.Children.Add(Header2("Special equipment (owned items)"));
+        // (the old stray "Special equipment (owned items)" header — which sat
+        // here with no content below it — removed; each player's checkboxes
+        // live under their own section)
 
         var genRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
         var genButton = new Button { Content = "Generate password", MinWidth = 160 };
@@ -305,6 +315,11 @@ public class MainWindow : Window
                 }
             }
 
+            // 1P/2P (after the stage switch so it always wins): the game's own
+            // 2-player barcode carries $03DC bits 0+5 ($021); 1P leaves both
+            // clear. Difficulty rides in the same word at bits 8-9.
+            SetMode(st, (_players.SelectedIndex == 1 ? 0x21 : 0x00) | (_diff.SelectedIndex << 8));
+
             int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "money", 0, GameLimits.MaxCredits * 1000);
             st.Set(F("P1Credits"), GameLimits.MoneyToCredits(credits));
             int p2Credits = string.IsNullOrWhiteSpace(_p2Credits.Text) ? 0 : ParseInt(_p2Credits.Text, "P2 money", 0, GameLimits.MaxCredits * 1000);
@@ -324,18 +339,20 @@ public class MainWindow : Window
             st.SetInput(F("P2Boost"), _p2Boost.SelectedIndex);
             st.SetInput(F("P2Paint"), _p2Paint.SelectedIndex);
 
-            // Owned-item bits: Jump | Attractor | Warp | Infra-red | White out
-            // (the shop menu's own order, $00:B371). The ROM's duplicated $039B
-            // entry sets both Warp's byte pair consistently.
+            // Owned-item bits, shop-menu order ($00:B371): Jump | Attractor |
+            // Warp | Infra-red | White out. RAM bytes: Jump=$0398, Attractor=
+            // $0399, Warp=$039A, Infra-red=$039C, White out=$039B (status
+            // drawer dispatch $00:9EEA; the ROM field table's duplicate $039B
+            // stream slot is shadowed by the White out one).
             int p1Mask = (_p1Jump.IsChecked == true ? 1 : 0)
                        | (_p1Attract.IsChecked == true ? 2 : 0)
                        | (_p1Warp.IsChecked == true ? 4 : 0)
-                       | (_p1Infra.IsChecked == true ? 8 | 16 : 0)
+                       | (_p1Infra.IsChecked == true ? 8 : 0)
                        | (_p1White.IsChecked == true ? 16 : 0);
             int p2Mask = (_p2Jump.IsChecked == true ? 1 : 0)
                        | (_p2Attract.IsChecked == true ? 2 : 0)
                        | (_p2Warp.IsChecked == true ? 4 : 0)
-                       | (_p2Infra.IsChecked == true ? 8 | 16 : 0)
+                       | (_p2Infra.IsChecked == true ? 8 : 0)
                        | (_p2White.IsChecked == true ? 16 : 0);
             Program.ApplyOwned(st, Program.P1Owned, p1Mask);
             Program.ApplyOwned(st, Program.P2Owned, p2Mask);
@@ -424,6 +441,37 @@ public class MainWindow : Window
         st.Set(F("ModeFlag0"), mode & 1);
         st.Set(F("ModeFlag5"), (mode >> 5) & 1);
         st.Set(F("Difficulty"), (mode >> 8) & 3);
+    }
+
+    /// <summary>The 1P/2P switch. The game's own 2-player password (published
+    /// barcode 0G1Y VSNH WYMS FNGX 9BL) decodes with $7E:03DC bits 0+5 ($021)
+    /// while every 1P code leaves both clear; bank02 $A2A0 masks $30 there to
+    /// decide whether P2's part block is copied at race start. So Players=2
+    /// encodes mode $021, Players=1 clears both bits.</summary>
+    StackPanel PlayersRow()
+    {
+        _players.Items.Add("1 player");
+        _players.Items.Add("2 players (split screen)");
+        _players.SelectedIndex = 0;
+        _players.SelectionChanged += (_, _) => UpdateP2Enabled();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(new TextBlock { Text = "Players:", Width = 110, VerticalAlignment = VerticalAlignment.Center, Foreground = Ink });
+        row.Children.Add(_players);
+        row.Children.Add(new TextBlock
+        {
+            Text = "2P = $7E:03DC bits 0+5 ($021), as in the game's own 2-player barcode",
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = InfoText
+        });
+        return row;
+    }
+
+    void UpdateP2Enabled()
+    {
+        bool two = _players.SelectedIndex == 1;
+        foreach (var c in new Control[] { _p2Engine, _p2Gearbox, _p2Tires, _p2Armor, _p2Boost, _p2Paint,
+                                          _p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White, _p2Credits })
+            c.IsEnabled = two;
     }
 
     static int ParseInt(string? s, string what, int min, int max)
