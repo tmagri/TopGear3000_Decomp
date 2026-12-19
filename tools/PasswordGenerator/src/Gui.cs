@@ -107,6 +107,10 @@ public class MainWindow : Window
     static readonly SolidColorBrush InfoBorder = new(Color.Parse("#2f5b8f"));
     static readonly SolidColorBrush InfoText = new(Color.Parse("#9cc8ff"));
     static readonly FontFamily Mono = new("Menlo, SFMono-Regular, Consolas, monospace");
+    // Bundled OFL display font (Assets/RussoOne-Regular.ttf) — angular racing
+    // lettering in the spirit of the game's title screen, original artwork.
+    static readonly FontFamily Display = new("avares://Tg3kPassword/Assets#Russo One");
+    static readonly SolidColorBrush Gold = new(Color.Parse("#e8b341"));
 
     // ---- stage table (race→system table $04:A240; names $06:CEA7 -> $06:D054+) ----
     // 12 systems; each entry here is the FIRST race of that system (what $7E:0444
@@ -209,6 +213,9 @@ public class MainWindow : Window
 
         var panel = new StackPanel { Margin = new Thickness(20), Spacing = 8 };
         var root = new ScrollViewer { Content = panel };
+
+        // ---------- title-screen-style banner ----------
+        panel.Children.Add(BrandBanner());
 
         // ---------- generate section ----------
         panel.Children.Add(Header("Generate a password"));
@@ -516,15 +523,55 @@ public class MainWindow : Window
 
     static TextBlock Header(string text) => new()
     {
-        Text = text, FontSize = 16, FontWeight = FontWeight.Bold,
-        Margin = new Thickness(0, 0, 0, 6), Foreground = Bright,
+        Text = text, FontSize = 17, FontFamily = Display, FontWeight = FontWeight.Bold,
+        Margin = new Thickness(0, 0, 0, 6), Foreground = Gold,
     };
 
     static TextBlock Header2(string text) => new()
     {
-        Text = text, FontSize = 12, FontWeight = FontWeight.Bold,
-        Margin = new Thickness(0, 10, 0, 2), Foreground = Muted,
+        Text = text, FontSize = 13, FontFamily = Display, FontWeight = FontWeight.Bold,
+        Margin = new Thickness(0, 10, 0, 2), Foreground = InfoText,
     };
+
+    /// <summary>Title-screen-style banner: checkered-flag stripes around the
+    /// game title and edition line, set in the bundled Russo One display font.
+    /// Uses only our own shapes/text — no game artwork or logo is copied.</summary>
+    static Control BrandBanner()
+    {
+        var title = new TextBlock
+        {
+            Text = "TOP GEAR 3000",
+            FontFamily = Display,
+            FontSize = 30,
+            Foreground = Gold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
+        var sub = new TextBlock
+        {
+            Text = "RECOMPILATION PROJECT  ·  PASSWORD GENERATOR",
+            FontFamily = Display,
+            FontSize = 12,
+            Foreground = InfoText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 10),
+        };
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(new CheckerStripe { Height = 12 });
+        stack.Children.Add(title);
+        stack.Children.Add(sub);
+        stack.Children.Add(new CheckerStripe { Height = 12 });
+        return new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#121216")),
+            BorderBrush = CardBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = stack,
+        };
+    }
 
     static Border Card(string title, params Control[] content)
     {
@@ -579,5 +626,23 @@ public class MainWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         foreach (var b in boxes) row.Children.Add(b);
         return row;
+    }
+}
+
+/// <summary>Two-row checkered-flag stripe drawn with plain rectangles.</summary>
+public class CheckerStripe : Control
+{
+    public override void Render(DrawingContext ctx)
+    {
+        const double sq = 12;
+        var dark = new SolidColorBrush(Color.Parse("#121216"));
+        var light = new SolidColorBrush(Color.Parse("#e8e8ec"));
+        ctx.FillRectangle(dark, new Rect(Bounds.Size));
+        int rows = (int)Math.Ceiling(Bounds.Height / sq);
+        int cols = (int)Math.Ceiling(Bounds.Width / sq);
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                if (((r + c) & 1) == 0)
+                    ctx.FillRectangle(light, new Rect(c * sq, r * sq, sq, sq));
     }
 }
