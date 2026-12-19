@@ -1,6 +1,6 @@
 # Top Gear 3000 — Recompilation Project
 
-> **⚠️ ROM NOT INCLUDED** — This repository contains no copyrighted ROM data. You must supply your own legally-owned copy of `Top Gear 3000 (USA).sfc` and place it at `baserom/baserom.sfc`. See [SETUP.md](docs/SETUP.md).
+> **⚠️ ROM NOT INCLUDED** — This repository contains no ROM data **and no disassembly of it**. The annotated assembly under `src/asm/` is *generated locally from your own ROM* (`make generate-src`); it is deliberately not stored here. You must supply your own legally-owned copy of `Top Gear 3000 (USA).sfc` and place it at `baserom/baserom.sfc`. See [SETUP.md](docs/SETUP.md).
 
 ---
 
@@ -64,16 +64,14 @@ TopGear3000/
 ├── baserom/
 │   └── .gitkeep            ← Place baserom.sfc HERE (not committed)
 ├── src/
-│   ├── asm/
-│   │   ├── header.asm      ← SNES internal header + vectors
-│   │   ├── main.asm        ← Root include / build entry point
-│   │   ├── bank00/         ← Bank $00/$80: boot, init, NMI, IRQ handlers
-│   │   ├── bank01/         ← Bank $01/$81: game logic
-│   │   ├── bank02/         ← Bank $02/$82: ...
-│   │   ├── ...
-│   │   └── bankSPC/        ← SPC-700 audio driver
-│   └── dsp4/
-│       ├── dsp4_hle.asm    ← DSP-4 High-Level Emulation stubs
+│   └── asm/
+│       ├── main.asm        ← Root include / build entry point
+│       ├── header.asm      ← SNES internal header + vectors
+│       ├── bank00/bank00.asm ← include wrapper for the generated bank $00 slices
+│       ├── bankNN/bankNN.asm ← per-bank wrappers (generated *_code.asm / incbin of your ROM)
+│       └── …               ← GENERATED from your ROM by `make generate-src` (git-ignored):
+│                              bank00/{init,subroutines,ppu_dma_render,interrupts,engine}.asm
+│                              bank{01-06,0A}/bankNN_code.asm
 ├── tools/
 │   ├── recomp.py           ← Region recompiler: descent + asar emitter + byte check
 │   ├── bankmap.py          ← Whole-ROM code map: vectors -> call graph -> jump tables
@@ -117,28 +115,44 @@ TopGear3000/
 ## Quickstart
 
 ```bash
-# 1. Place your ROM
+# 1. Place your ROM (never committed: baserom/ is git-ignored)
 cp "Top Gear 3000 (USA).sfc" baserom/baserom.sfc
 
-# 2. Install tools
+# 2. Install tools (asar, python deps)
 bash scripts/setup_tools.sh
 
-# 3. Verify ROM integrity
+# 3. Verify ROM integrity (size + SHA-1)
 python3 tools/verify_rom.py
 
-# 4. Recompile a region and prove it byte-exact
+# 4. Generate the annotated source from YOUR ROM. It is not stored in this repo.
+#    Every slice is assembled and byte-compared with the ROM as it is emitted.
+make generate-src
+
+# 5. Build the whole ROM from that source and verify the SHA-1
+make
+make verify
+
+# Optional: recompile a single region and prove it byte-exact
 python3 tools/recomp.py --bank 00 --start 8373 --end 8807 \
     --seed 8373:16/16 --auto-seeds --verify
 
-# 5. Rebuild the whole-ROM code map and every bank slice, then SHA-1
+# Optional: rebuild the whole-ROM code map and every bank slice, then SHA-1
 make codemap
-
-# 6. Build the whole ROM from source
-make
-
-# 7. Verify output matches original
-make verify
 ```
+
+`make` / `make verify` call the generator automatically when `src/asm` has not
+been generated yet, so steps 4–5 can be a single `make verify`.
+
+### What is not in this repository
+
+| Not included | Why | How to get it |
+|---|---|---|
+| The game ROM | copyrighted | your own dump → `baserom/baserom.sfc` |
+| `src/asm/**` annotated disassembly | it reproduces the game's code and data | `make generate-src` (uses `tools/recomp.py`, `tools/bankmap.py` and the address lists in `data/trace_*.txt`) |
+| `data/trace_wram/*.wram.gz` | recordings of the game's memory | record them yourself with Mesen 2: `make trace`, then `make wram-check` |
+
+The address lists in `data/` (`trace_seeds.txt`, `trace_widths.txt`,
+`trace_data.txt`) are measurements of *which* addresses execute, not ROM bytes.
 
 ---
 
@@ -573,3 +587,17 @@ banks talk to each other through the expected table format.
 ## Legal
 
 This project contains **no copyrighted data** from the game. All assembly source is original work produced through reverse engineering for interoperability purposes. Top Gear 3000 is © 1995 Gremlin Interactive / Kemco.
+
+---
+
+## Releases
+
+The GitHub Releases page carries:
+
+* **Password Generator** builds for macOS (arm64), Linux (x64) and Windows (x64);
+* a **BPS patch** for the SA-1 edition of the game (apply it to your own unheadered
+  USA ROM with any BPS patcher; the release notes list the exact checksums).
+
+## Third-party material
+
+See [THIRD_PARTY.md](THIRD_PARTY.md).

@@ -45,6 +45,22 @@ bash scripts/setup_tools.sh
 | Node.js >= 18 | For `mcp-snes` simple setup | [nodejs.org](https://nodejs.org) |
 | `aiohttp` | Python MCP HTTP transport | `pip3 install aiohttp` |
 
+## 2b. Generating the source from your ROM
+
+The annotated disassembly in `src/asm/` is **not stored in this repository**. It is
+produced from `baserom/baserom.sfc`:
+
+```bash
+make generate-src      # = bash scripts/generate_src.sh
+make verify            # assemble and compare the SHA-1 with the original
+```
+
+`generate-src` runs `tools/recomp.py` for the bank `$00` slices and
+`tools/bankmap.py --emit all` for banks `$01`-`$06` and `$0A`, using the address
+lists in `data/trace_*.txt`. Each slice is assembled and byte-compared with the
+ROM as it is written, so a successful run is also a proof that the source is exact.
+The generated files are git-ignored, so they cannot be committed by accident.
+
 ## 3. Recompiling ROM regions
 
 Banks are recompiled one address range at a time, and every range is proved
