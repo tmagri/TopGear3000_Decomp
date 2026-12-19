@@ -1,4 +1,4 @@
-# Top Gear 3000 — Recompilation Project
+# Top Gear 3000 — Decompilation Project
 
 > **⚠️ ROM NOT INCLUDED** — This repository contains no ROM data **and no disassembly of it**. The annotated assembly under `src/asm/` is *generated locally from your own ROM* (`make generate-src`); it is deliberately not stored here. You must supply your own legally-owned copy of `Top Gear 3000 (USA).sfc` and place it at `baserom/baserom.sfc`. See [SETUP.md](docs/SETUP.md).
 
