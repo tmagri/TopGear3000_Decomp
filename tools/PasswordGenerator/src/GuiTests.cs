@@ -202,11 +202,12 @@ public static class GuiTests
                 customState.Get(FieldTable.All.First(f => f.Name == "Race")) == 2,
                 $"race={customState.Get(FieldTable.All.First(f => f.Name == "Race"))} pw={customPw}");
 
-            // ---- players 1P/2P --------------------------------------------------
+ // ---- players 1P/2P/1P-Split ----------------------------------------
             // Regression: the GUI had no 2-player switch at all, and the game's
-            // own 2-player barcode carries $03DC bits 0+5 ($021).
+ // own 2-player barcode carries $03DC bits 0+5 ($021); 1P Split is mode
+ // $001 (bit 0 set, bit 5 clear).
             var playersCombo = combos.First(c => (c.Items[0] as string) == "1 player");
-            playersCombo.SelectedIndex = 1;
+ playersCombo.SelectedIndex = 2; // 2 players (split screen)
             Check("picking 2 players enables the P2 controls",
                 win.GetLogicalDescendants().OfType<ComboBox>()
                    .First(c => (c.Items[0] as string) == "0 (stock)").IsEnabled);
@@ -217,12 +218,21 @@ public static class GuiTests
                 twoState.Get(FieldTable.All.First(f => f.Name == "ModeFlag0")) == 1
                 && twoState.Get(FieldTable.All.First(f => f.Name == "ModeFlag5")) == 1
                 && Program.PlayersOf(twoState) == 2);
-            playersCombo.SelectedIndex = 0;
+ playersCombo.SelectedIndex = 1; // 1P Split
+ win.DoGenerate();
+ WaitFor(() => win.PwText != "—");
+ var splitState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
+ Check("1P Split password encodes mode $001 (bit 0 set, bit 5 clear)",
+ splitState.Get(FieldTable.All.First(f => f.Name == "ModeFlag0")) == 1
+ && splitState.Get(FieldTable.All.First(f => f.Name == "ModeFlag5")) == 0
+ && Program.PlayersOf(splitState) == 3);
+ playersCombo.SelectedIndex = 0; // 1 player
             win.DoGenerate();
             WaitFor(() => win.PwText != "—");
             var oneState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
-            Check("switching back to 1P clears the 2P bits",
-                Program.PlayersOf(oneState) == 1);
+ Check("switching back to 1P clears the mode bits",
+ Program.PlayersOf(oneState) == 1
+ && oneState.Get(FieldTable.All.First(f => f.Name == "ModeFlag0")) == 0);
 
             win.Close();
         }, default).Wait();

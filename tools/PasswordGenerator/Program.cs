@@ -94,7 +94,8 @@ public static class Program
         Console.WriteLine("                  2 Warp, 3 Infra-red, 4 White out — the shop menu's own order");
         Console.WriteLine("  --diff N        difficulty 0-2 = Easy/Medium/Hard ($7E:03DC bits 8-9 -");
         Console.WriteLine("                  it IS carried by the password; proven against published codes)");
-        Console.WriteLine("  --mode N        raw $7E:03DC bits 0-9 (overrides --planet's mode bits)");
+ Console.WriteLine(" --mode N raw $7E:03DC bits 0-9 (overrides --players/--diff mode bits)");
+ Console.WriteLine(" --players N 1=1P full, 2=2P split, 3=1P Split (mode $001: bit 0)");
         Console.WriteLine("  (car model is not carried by the password - the game asks on the");
         Console.WriteLine("   car-select screen; $0392 stores paint)");
         Console.WriteLine();
@@ -149,10 +150,12 @@ public static class Program
         if (diff.HasValue) st.SetInput(F("Difficulty"), diff.Value);
         if (players.HasValue)
         {
-            if (players.Value is not (1 or 2)) throw new FormatException("--players must be 1 or 2");
-            // The game's own 2-player barcode carries $03DC bits 0+5 ($021);
-            // SetMode also re-encodes difficulty, so pass it through.
-            SetMode(st, (players.Value == 2 ? 0x21 : 0x00) | ((mode ?? (diff << 8)) ?? 0));
+ if (players.Value is not (1 or 2 or 3)) throw new FormatException("--players must be 1, 2 or 3 (3 = 1P Split)");
+ // Published barcodes (FULL/SPLIT/2P x Easy/Medium/Hard): 1P full =
+ // $000/$100/$200, 1P Split = $001/$101/$201 (bit 0 set, bit 5 clear),
+ // 2P = $021. SetMode also re-encodes difficulty, so pass it through.
+ int modeWord = players.Value switch { 2 => 0x21, 3 => 0x01, _ => 0x00 };
+ SetMode(st, modeWord | ((mode ?? (diff << 8)) ?? 0));
         }
         else if (diff.HasValue && !mode.HasValue)
         {
@@ -185,12 +188,18 @@ public static class Program
         "Miram", "Subrat", "Toygeta", "Vega 5", "Naosphein", "Kraz",
     };
 
-    static int GetMode(GameState st) => (st.Get(F("ModeFlag0")) << 0) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8);
+ static int GetMode(GameState st) => (st.Get(F("ModeFlag0")) << 0) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8);
 
-    /// <summary>1 or 2 from the mode bits ($03DC bits 0+5 = 2P, per the game's
-    /// own published 2-player barcode; anything else reads as 1P).</summary>
-    internal static int PlayersOf(GameState st) =>
-        ((st.Get(F("ModeFlag0")) & 1) != 0 && (st.Get(F("ModeFlag5")) & 1) != 0) ? 2 : 1;
+ /// <summary>1, 2 or 3 from the mode bits, per the published barcodes:
+ /// bits 0+5 = 2P, bit 0 alone = 1P Split, both clear = 1P full.</summary>
+ internal static int PlayersOf(GameState st)
+ {
+ bool bit0 = (st.Get(F("ModeFlag0")) & 1) != 0;
+ bool bit5 = (st.Get(F("ModeFlag5")) & 1) != 0;
+ if (bit0 && bit5) return 2;
+ if (bit0) return 3; // 1P Split: bit 0 alone
+ return 1;
+ }
 
     static void SetMode(GameState st, int mode)
     {
@@ -300,7 +309,7 @@ public static class Program
         int o2 = OwnedMask(st, P2Owned);
         Console.WriteLine($"  owned items: {OwnedNames(o2)} [{Convert.ToString(o2, 2).PadLeft(5, '0')}]");
         Console.WriteLine($"Race/progress   : {st.Get(F("Race"))} ($7E:0444{(SystemOfRace(st.Get(F("Race"))) is { } sys ? $", system {sys}" : "")})");
-        Console.WriteLine($"Players         : {PlayersOf(st)} ({(PlayersOf(st) == 2 ? "split screen, $03DC bits 0+5" : "$03DC bits 0+5 clear")})");
+ Console.WriteLine($"Players : {PlayersOf(st)} ({(PlayersOf(st) == 2 ? "2P split screen, $03DC bits 0+5" : PlayersOf(st) == 3 ? "1P Split, $03DC bit 0 (bit 5 clear)" : "$03DC bits 0+5 clear")})");
         int diff = st.Get(F("Difficulty"));
         Console.WriteLine($"Difficulty      : {(diff < DifficultyNames.Length ? DifficultyNames[diff] : $"out of range {diff}")} ($7E:03DC bits 8-9, raw mode ${GetMode(st):X3})");
         if (pw != null) Console.WriteLine();

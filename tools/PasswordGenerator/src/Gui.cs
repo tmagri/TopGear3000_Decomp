@@ -315,10 +315,10 @@ public class MainWindow : Window
                 }
             }
 
-            // 1P/2P (after the stage switch so it always wins): the game's own
-            // 2-player barcode carries $03DC bits 0+5 ($021); 1P leaves both
-            // clear. Difficulty rides in the same word at bits 8-9.
-            SetMode(st, (_players.SelectedIndex == 1 ? 0x21 : 0x00) | (_diff.SelectedIndex << 8));
+ // Players (after the stage switch so it always wins): published
+ // barcodes — 1P full $000, 1P Split $001 (bit 0 set, bit 5 clear),
+ // 2P $021 (bits 0+5). Difficulty rides in the same word at bits 8-9.
+ SetMode(st, (_players.SelectedIndex switch { 1 => 0x01, 2 => 0x21, _ => 0x00 }) | (_diff.SelectedIndex << 8));
 
             int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "money", 0, GameLimits.MaxCredits * 1000);
             st.Set(F("P1Credits"), GameLimits.MoneyToCredits(credits));
@@ -443,14 +443,17 @@ public class MainWindow : Window
         st.Set(F("Difficulty"), (mode >> 8) & 3);
     }
 
-    /// <summary>The 1P/2P switch. The game's own 2-player password (published
-    /// barcode 0G1Y VSNH WYMS FNGX 9BL) decodes with $7E:03DC bits 0+5 ($021)
-    /// while every 1P code leaves both clear; bank02 $A2A0 masks $30 there to
-    /// decide whether P2's part block is copied at race start. So Players=2
-    /// encodes mode $021, Players=1 clears both bits.</summary>
+ /// <summary>The 1P/2P/1P-Split switch, encoded exactly like the game's
+ /// own published barcodes: 2P = mode $021 ($03DC bits 0+5, per 0G1Y VSNH
+ /// WYMS FNGX 9BL), 1P Split = $001 (bit 0 set, bit 5 clear), 1P full =
+ /// $000. Proof: the Kraz-easy triple 356 / 546 / 90M differs only in
+ /// those bits. bank02 $A2A0 masks $30 of $03DC at race start to decide
+ /// whether P2's part block is initialised — P2 controls enable for 2P
+ /// only.</summary>
     StackPanel PlayersRow()
     {
         _players.Items.Add("1 player");
+ _players.Items.Add("1P Split (split screen)");
         _players.Items.Add("2 players (split screen)");
         _players.SelectedIndex = 0;
         _players.SelectionChanged += (_, _) => UpdateP2Enabled();
@@ -459,7 +462,7 @@ public class MainWindow : Window
         row.Children.Add(_players);
         row.Children.Add(new TextBlock
         {
-            Text = "2P = $7E:03DC bits 0+5 ($021), as in the game's own 2-player barcode",
+ Text = "2P = bits 0+5 ($021), 1P Split = bit 0 ($001)",
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = InfoText
         });
@@ -468,7 +471,7 @@ public class MainWindow : Window
 
     void UpdateP2Enabled()
     {
-        bool two = _players.SelectedIndex == 1;
+ bool two = _players.SelectedIndex == 2;
         foreach (var c in new Control[] { _p2Engine, _p2Gearbox, _p2Tires, _p2Armor, _p2Boost, _p2Paint,
                                           _p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White, _p2Credits })
             c.IsEnabled = two;

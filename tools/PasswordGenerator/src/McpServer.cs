@@ -181,9 +181,11 @@ public static class McpServer
             st.SetInput(F("Difficulty"), diffVal);   // 0 Easy / 1 Medium / 2 Hard
         if (args["players"] is JsonValue pv && pv.TryGetValue<int>(out var playersVal))
         {
-            if (playersVal is not (1 or 2)) throw new FormatException("players must be 1 or 2");
-            // The game's own 2-player barcode carries $03DC bits 0+5 ($021).
-            mode = (playersVal == 2 ? 0x21 : 0x00) | (st.Get(F("Difficulty")) << 8);
+ if (playersVal is not (1 or 2 or 3)) throw new FormatException("players must be 1, 2 or 3 (3 = 1P Split)");
+ // Published barcodes: 2P = $021 (bits 0+5), 1P Split = $001
+ // (bit 0 set, bit 5 clear), 1P full = $000.
+ int modeWord = playersVal switch { 2 => 0x21, 3 => 0x01, _ => 0x00 };
+ mode = modeWord | (st.Get(F("Difficulty")) << 8);
             st.Set(F("ModeFlag0"), mode & 1);
             st.Set(F("ModeFlag5"), (mode >> 5) & 1);
             playersSet = true;
@@ -213,7 +215,7 @@ public static class McpServer
             ["boost"] = st.Get(F("P1Boost")),
             ["owned"] = OwnedMaskOf(st, Program.P1Owned),
             ["paint"] = st.Get(F("P1Paint")) + 1,
-            ["mode"] = st.Get(F("ModeFlag0")) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8),
+ ["mode"] = st.Get(F("ModeFlag0")) | (st.Get(F("ModeFlag5")) << 5) | (st.Get(F("Difficulty")) << 8),
             ["checksum"] = ChecksumOf(st),
         });
     }
@@ -335,8 +337,8 @@ public static class McpServer
                     ["armor"] = new JsonObject { ["type"] = "integer", ["description"] = "Armor level 0-5 (LV.1-LV.6)" },
                     ["paint"] = new JsonObject { ["type"] = "integer", ["description"] = "P1 paint colour 1-7" },
                     ["difficulty"] = new JsonObject { ["type"] = "integer", ["description"] = "0 Easy / 1 Medium / 2 Hard ($7E:03DC bits 8-9)" },
-                    ["players"] = new JsonObject { ["type"] = "integer", ["description"] = "1 or 2. 2 encodes $03DC bits 0+5 ($021) like the game's own 2-player barcode and enables P2 fields" },
-                    ["mode"] = new JsonObject { ["type"] = "integer", ["description"] = "Raw $7E:03DC bits 0-9 (overrides difficulty)" },
+ ["players"] = new JsonObject { ["type"] = "integer", ["description"] = "1, 2 or 3. 2 encodes $03DC bits 0+5 ($021) and enables P2 fields; 3 = 1P Split (mode $001: bit 0 set, bit 5 clear), like the game's published split barcodes" },
+ ["mode"] = new JsonObject { ["type"] = "integer", ["description"] = "Raw $7E:03DC bits 0-9 (overrides players/difficulty)" },
                     ["p2_credits"] = new JsonObject { ["type"] = "integer", ["description"] = "P2 money in real dollars 0-8,191,000" },
                     ["p2_engine"] = new JsonObject { ["type"] = "integer", ["description"] = "P2 engine 0-5" },
                     ["p2_gearbox"] = new JsonObject { ["type"] = "integer", ["description"] = "P2 gearbox 0-5" },

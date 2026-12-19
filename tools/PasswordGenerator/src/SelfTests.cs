@@ -45,8 +45,8 @@ public static class SelfTests
         Check("alphabet[0] == 'B' (symbol zero)", Alphabet.ToChar(0) == 'B');
         Check("alphabet[10] == '?'", Alphabet.ToChar(10) == '?');
         Check("alphabet[31] == 'M'", Alphabet.ToChar(31) == 'M');
-        Check("field table has 30 entries", FieldTable.All.Length == 30);
-        Check("field widths sum to 84 bits", FieldTable.All.Sum(f => f.Bits) == 84);
+ Check("field table has 30 entries", FieldTable.All.Length == 30);
+ Check("field widths sum to 84 bits", FieldTable.All.Sum(f => f.Bits) == 84);
         Check("XOR key has 32 bytes", FieldTable.XorKey.Length == 32);
         Check("every field's Bits indexes the XOR key", FieldTable.All.All(f => f.Bits < 32));
     }
@@ -110,9 +110,9 @@ public static class SelfTests
 
         static string GoldenFor(string name) => name switch
         {
-            "zero state" => "B722 3FR1 6H89 B6R1 3BBW Q",
-            "all fields max" => "MFLL K7XN G5DC MGXN JBB4 V",
-            "eng5 gb4 tir3 boost2, credits 5000 thousand = $5,000,000, race4, paint2, owned Jump+Warp" => "D722 3FR1 5QHS HYHP 3BBG R",
+ "zero state" => "B722 3FR1 6H89 B6R1 3BBW Q",
+ "all fields max" => "MFLL K7XN G5DC MGXN JBB4 V",
+ "eng5 gb4 tir3 boost2, credits 5000 thousand = $5,000,000, race4, paint2, owned Jump+Warp" => "D722 3FR1 5QHS HYHP 3BBG R",
             _ => throw new InvalidOperationException("no golden vector registered for " + name),
         };
 
@@ -169,8 +169,8 @@ public static class SelfTests
         Check("published 2-player code: 2P flag = $03DC bits 0+5 ($021)",
             Program.PlayersOf(two.State) == 2
             && two.State.Get(F("ModeFlag0")) == 1 && two.State.Get(F("ModeFlag5")) == 1);
-        Check("published 1P codes carry no 2P flag",
-            Program.PlayersOf(kraz.State) == 1 && Program.PlayersOf(zosma.State) == 1);
+ Check("published 1P codes carry no 2P flag",
+ Program.PlayersOf(kraz.State) == 1 && Program.PlayersOf(zosma.State) == 1);
         // Generating the same state with Players=2 must reproduce the game's
         // own barcode byte-for-byte.
         var twoRegen = new GameState();
@@ -178,6 +178,41 @@ public static class SelfTests
         Check("regenerating the 2P state reproduces the published barcode",
             PasswordCodec.GenerateMinimal(twoRegen) == PasswordCodec.FormatMinimal(two.Symbols),
             PasswordCodec.GenerateMinimal(twoRegen));
+
+ // ---- Published FULL/SPLIT/2P battery (18 codes) ---------------------
+ // User-supplied reference table: Kraz (final stage) and Zosmar (stage
+ // 2) x {1P full, 1P Split, 2P} x {Easy, Medium, Hard}. SPLIT differs
+ // from FULL ONLY in mode bit 0 ($001 vs $000; $101/$201 vs $100/$200);
+ // 2P adds bit 5 ($021). Same head symbols throughout, so this pins the
+ // 1P-Split encoding AND the pack order: every code must validate,
+ // decode to exactly its label, and re-encode byte-for-byte.
+ var modes = new (string Code, int Players, int Diff, string Sys)[]
+ {
+ ("0TDW 3FJ6 R3ZT MR16 356", 1, 0, "Kraz"), ("0TDW 3FJ6 R3ZT MR16 546", 3, 0, "Kraz"),
+ ("0MDW 3FJ6 R3ZT MR16 V58", 1, 1, "Kraz"), ("0MDW 3FJ6 R3ZT MR16 X48", 3, 1, "Kraz"),
+ ("0MDW 3FJ6 R3ZT MR16 L58", 1, 2, "Kraz"), ("0MDW 3FJ6 R3ZT MR16 ?48", 3, 2, "Kraz"),
+ ("0CDW M816 R3ZT MR16 90M", 2, 0, "Kraz"), ("0WDW M816 R3ZT MR16 10C", 2, 1, "Kraz"),
+ ("0WDW M816 R3ZT MR16 S0C", 2, 2, "Kraz"),
+ ("CTDW 3FR1 83ZT MR16 3W6", 1, 0, "Zosmar"), ("CTDW 3FR1 83ZT MR16 5V6", 3, 0, "Zosmar"),
+ ("CTDW 3FR1 83ZT MR16 VX6", 1, 1, "Zosmar"), ("CTDW 3FR1 83ZT MR16 XW6", 3, 1, "Zosmar"),
+ ("CTDW 3FR1 83ZT MR16 LX6", 1, 2, "Zosmar"), ("CTDW 3FR1 83ZT MR16 ?W6", 3, 2, "Zosmar"),
+ ("CCDW M816 R3ZT MR16 9RM", 2, 0, "Zosmar"), ("CCDW M816 R3ZT MR16 1SM", 2, 1, "Zosmar"),
+ ("CCDW M816 R3ZT MR16 SSM", 2, 2, "Zosmar"),
+ };
+ foreach (var (code, players, diff, sys) in modes)
+ {
+ var m = PasswordCodec.Parse(code);
+ Check($"{code} validates", m.ChecksumMatches,
+ $"stored ${m.StoredChecksum:X3} vs computed ${m.ComputedChecksum:X3}");
+ Check($"{code} decodes {players}P/{Program.DifficultyNames[diff]}/{sys}",
+ Program.PlayersOf(m.State) == players
+ && m.State.Get(F("Difficulty")) == diff
+ && Program.SystemOfRace(m.State.Get(F("Race"))) == sys,
+ $"players={Program.PlayersOf(m.State)} diff={m.State.Get(F("Difficulty"))} race={m.State.Get(F("Race"))}");
+ Check($"{code} re-encodes identically",
+ PasswordCodec.GenerateMinimal(m.State) == code,
+ PasswordCodec.GenerateMinimal(m.State));
+ }
 
         // Regression (2026-12-14, user report on CV22 31P7 X08J 62NG SXC): the
         // codec used to name $039B "Infra-red" and $039C "White out". The

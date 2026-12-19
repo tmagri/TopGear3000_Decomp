@@ -104,8 +104,8 @@ public static class FieldTable
         // gear-ratio table via $021F, $0396 -> armor tables $86:DD29/$DD35.
         // Each shop buy handler stores its item code with $80 OR'd in
         // (e.g. $00:963F); the password keeps the low bits.
-        new("ModeFlag0",     0x03DC, 0, 1,  "Mode flag bit 0 (title-menu selection)"),
-        new("ModeFlag5",     0x03DC, 5, 1,  "Mode flag bit 5"),
+ new("ModeFlag0", 0x03DC, 0, 1, "Mode flag bit 0 — set WITH bit 5 = 2P ($021); set ALONE (bit 5 clear) = 1P Split; both clear = 1P full. PROVEN by the published Kraz-easy triple: full 0TDW 3FJ6 R3ZT MR16 356 ($000) vs split 0TDW 3FJ6 R3ZT MR16 546 ($001) vs 2P 0CDW M816 R3ZT MR16 90M ($021) — same head symbols, only these bits differ"),
+ new("ModeFlag5", 0x03DC, 5, 1, "Mode flag bit 5 — the other half of the 2P flag (bits 0+5 = $021); every published 1P code, full AND split, leaves it clear"),
         new("Difficulty",    0x03DC, 8, 2,  "Game difficulty: 0=Easy, 1=Medium, 2=Hard (options strings $0A:CCA1; PROVEN by published codes — the 'Hard' Kraz code carries 2, the 'Medium' Zosma code 1; was once mislabelled 'race-mode bits')"),
         new("P1Engine",      0x0393, 0, 3,  "P1 engine level 0-5 (LV.1-LV.6; indexes top-speed tables $86:DCE1/$DCED, bank03 $E2FB; display getter $00:9F0A)"),
         new("P1Tires",       0x0394, 0, 3,  "P1 tires level 0-5 (LV.1-LV.6; 6-entry grip table $86:DD41, bank03 $E32F; display getter $00:9F0F)"),
@@ -144,8 +144,11 @@ public static class FieldTable
         new("Race",          0x0444, 0, 6,  "Race / championship progress index (planet warps write 0,3,7,11,...)"),
     };
 
-    /// <summary>Total state bits carried by the password (84; the remaining 11 of 95 are zero pad).</summary>
-    public const int PayloadBits = 84;
+ /// <summary>Total state bits carried by the password (84 = the ROM's
+ /// 30-entry table at $0A:CF61; the 17-symbol payload carries 85 bits, so
+ /// one pad bit stays zero and the game's unpack never reads it — 1P Split
+ /// rides in mode bit 0, NOT in the pad).</summary>
+ public const int PayloadBits = 84;
 
 }
 

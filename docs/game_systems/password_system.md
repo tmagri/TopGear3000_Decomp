@@ -90,8 +90,8 @@ Every field value is XORed with `key[bits]` on pack and unpack (§3). Pull/push 
 
 | # | Target RAM | Shift | Bits | Description |
 |---|---|---|---|---|
-| 0 | `$7E:03DC` (bit 0) | 0 | 1 | Mode flag bit 0 — part of the **2-player flag**: the published 2-player code `0G1Y VSNH WYMS FNGX 9BL` sets bits 0+5 (`$021`), every 1P code leaves both clear |
-| 1 | `$7E:03DC` (bit 5) | 5 | 1 | Mode flag bit 5 — the other half of the **2-player flag** (bank `$02:$A2A0` masks `$30` of `$03DC` when deciding whether to initialise P2's part block at race start) |
+| 0 | `$7E:03DC` (bit 0) | 0 | 1 | Mode flag bit 0 — set **with** bit 5 = **2P** (`$021`, `0G1Y VSNH WYMS FNGX 9BL`); set **alone** (bit 5 clear) = **1P Split**; both clear = 1P full. Proven by the published Kraz-easy triple: full `0TDW 3FJ6 R3ZT MR16 356` (`$000`) vs split `0TDW 3FJ6 R3ZT MR16 546` (`$001`) vs 2P `0CDW M816 R3ZT MR16 90M` (`$021`) — same head symbols, only these bits differ |
+| 1 | `$7E:03DC` (bit 5) | 5 | 1 | Mode flag bit 5 — the other half of the **2-player flag** (bits 0+5 = `$021`; bank `$02:$A2A0` masks `$30` of `$03DC` when deciding whether to initialise P2's part block at race start). Every published 1P code — full **and** split — leaves it clear |
 | 2 | `$7E:03DC` (bits 8–9) | 8 | 2 | **Difficulty**: 0 = Easy, 1 = Medium, 2 = Hard (options strings `$0A:CCA1`/`$CCB3`/`$CCC5`). PROVEN by the published codes: the "Hard" Kraz code `0MDW 3FJ6 R3ZT MR16 L58` carries 2, the "Medium" Zosma code `CTDW 3FR1 83ZT MR16 VX6` carries 1, the 2-player code `0G1Y VSNH WYMS FNGX 9BL` carries 0. (Earlier "race-mode bits, `$300` = championship" was wrong — the `$05:EADB` ORA citation was data, not code.) |
 | 3 | `$7E:0393` | 0 | 3 | **P1 engine** level 0–5 (LV.1–LV.6; indexes the top-speed tables `$86:DCE1`/`$DCED` at bank `$03:$E2FB`; display getter `$00:9F0A` loads it and `INC`s — the game shows stored+1) |
 | 4 | `$7E:0394` | 0 | 3 | **P1 tires** level 0–5 (LV.1–LV.6; 6-entry grip table `$86:DD41`, bank `$03:$E32F`; display getter `$00:9F0F`) |
