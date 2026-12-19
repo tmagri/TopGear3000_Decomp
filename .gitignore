@@ -44,8 +44,15 @@ package-lock.json
 
 # --- CDL logs (can contain ROM data patterns) ---
 *.cdl
-.done
-=
-stz
 tools/PasswordGenerator/obj/*
 tools/PasswordGenerator/bin/*
+
+# --- ROM-derived disassembly: generated locally from your own ROM (make generate-src) ---
+src/asm/bank00/init.asm
+src/asm/bank00/subroutines.asm
+src/asm/bank00/ppu_dma_render.asm
+src/asm/bank00/interrupts.asm
+src/asm/bank00/engine.asm
+src/asm/bank*/bank*_code.asm
+# --- game memory recordings (re-record with `make trace`) ---
+data/trace_wram/

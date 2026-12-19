@@ -22,7 +22,7 @@ OUTPUT    := $(BUILD_DIR)/topgear3000.sfc
 # --- ROM identity ---
 EXPECTED_SHA1 := 058aadf1ee719cb9e0c7333e665797f990a6381d
 
-.PHONY: all clean verify disasm check_baserom setup mcp password password-gen password-guitest password-gui password-publish dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove dsp4-op00-oracle
+.PHONY: all clean generate-src verify disasm check_baserom setup mcp password password-gen password-guitest password-gui password-publish dsp4-vectors recomp recomp-check codemap trace trace-full trace-check trace-honest eval wram-check check-cites dsp4-trace dsp4-sites dsp4-vectors-real dsp4-verify dsp4-attrib dsp4-prove dsp4-op00-oracle
 
 # -------------------------------------------------------
 all: check_baserom $(OUTPUT) verify check-cites
@@ -46,8 +46,21 @@ split_baserom: check_baserom
 	fi
 
 # -------------------------------------------------------
+# The ROM-derived disassembly is not stored in the repository: it is generated
+# from YOUR ROM (scripts/generate_src.sh). It is regenerated automatically when
+# missing; `make generate-src` forces a rebuild.
+GENERATED_STAMP := $(SRC_DIR)/bank01/bank01_code.asm
+
+$(GENERATED_STAMP):
+	@$(MAKE) --no-print-directory check_baserom split_baserom
+	@bash scripts/generate_src.sh
+
+generate-src: check_baserom split_baserom
+	@bash scripts/generate_src.sh
+
+# -------------------------------------------------------
 # Assemble the recompiled ROM using asar
-$(OUTPUT): $(SRC_DIR)/main.asm check_baserom split_baserom
+$(OUTPUT): $(SRC_DIR)/main.asm $(GENERATED_STAMP) check_baserom split_baserom
 	@mkdir -p $(BUILD_DIR)
 	$(ASAR) --no-title-check -I. $(SRC_DIR)/main.asm $(OUTPUT)
 	@echo "Build complete: $(OUTPUT)"
