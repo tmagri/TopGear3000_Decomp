@@ -27,7 +27,7 @@ The long-term goal is a fully annotated, buildable 65816 assembly source that:
 | ROM Size | 1 MB (1024 KB, 8 Mbit) |
 | SRAM Size | None (password saves) |
 | Country | USA (`0x01`) |
-| Version | 1.0 |
+| Version | 1.0.1 |
 | SHA-1 | `058aadf1ee719cb9e0c7333e665797f990a6381d` |
 | MD5 | `23eaa07e3f3315fa43f4b4d94ec97a7b` |
 
@@ -162,15 +162,17 @@ A cross-platform C# tool that generates and decodes the game's passwords —
 stage (12 championship systems Merak→Kraz, or raw race index), **money in real
 dollars (the game shows exactly what you type)**, paint colour (1–7),
 **difficulty (Easy/Medium/Hard — carried in `$7E:03DC` bits 8–9)**, part levels
-(engine/gearbox/tires/armor/boost 0–5 = LV.1–LV.6) and the owned special items
+(engine/gearbox/tires/armor/boost 0–5 = LV.1–LV.6 on stock, or 0–7 = LV.1–LV.8
+for the SA-1 Edition Upgrades builds) and the owned special items
 (Jump / Attractor / Warp / Infra-red / White out). Car model is **not** carried
 (the game asks on the car-select screen). The codec accepts **both** password
 forms: the game's own **19-character barcode** (what the screen prints) and the
 full 21-character form — they are the same bits, the 21-char form just spells
 out two always-zero pad symbols. The codec is a line-for-line port of the
 game's own bank `$0A` routines, verified against the ROM tables and the three
-published world-of-nintendo codes by a 60-check self-test battery.
-Values are clamped to the game's own legal ranges (parts LV.1–LV.6, paint
+published world-of-nintendo codes by a 124-check self-test battery.
+Values are clamped to the game's own legal ranges (parts LV.1–LV.6 on stock,
+LV.1–LV.8 with SA-1 Edition Upgrades, paint
 1–7) so a password can never produce the glitched-car / cannot-accelerate
 state that out-of-range values cause. Money is stored as thousands-of-dollars
 under a 16-bit XOR key word (`$ABDF`) and displayed ×1000 — so typing 5000000
@@ -180,8 +182,8 @@ Full algorithm spec
 [docs/game_systems/password_system.md](docs/game_systems/password_system.md).
 
 ```bash
-make password        # build + self-test (60 checks) + cheat list
-make password-guitest  # headless Avalonia GUI test (22 checks)
+make password        # build + self-test (124 checks) + cheat list
+make password-guitest  # headless Avalonia GUI test (34 checks)
 
 # Generate: system 5, $6,000,000, max parts, all owned items
 make password-gen ARGS="--planet 5 --credits 6000000 --engine 5 --gearbox 5 \
@@ -212,7 +214,8 @@ Run Task…** for one-click build/test/GUI/publish of the tool.
 `gen` takes `--planet 1-12`, `--race 0-46` (raw `$7E:0444` index),
 `--credits 0-8191000` (real dollars),
 `--diff 0-2` (Easy/Medium/Hard), `--players 1|2` (2 encodes `$03DC` bits 0+5 `$021`,
-the game's own 2-player flag), `--engine/--gearbox/--tires/--armor/--boost 0-5`,
+the game's own 2-player flag), `--engine/--gearbox/--tires/--armor/--boost 0-7`
+(0–5 stock LV.1–LV.6; 6–7 = LV.7–LV.8 for SA-1 Edition Upgrades),
 `--paint 1-7`, `--owned 0-31|all|none` (bit0 Jump, 1 Attractor, 2 Warp, 3
 Infra-red, 4 White out), and the same with a `--p2-` prefix for player 2.
 It also runs as an MCP stdio server (`dotnet run --project

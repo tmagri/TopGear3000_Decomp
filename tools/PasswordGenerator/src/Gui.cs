@@ -190,7 +190,7 @@ public class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "Top Gear 3000 — Password Generator";
+        Title = "Top Gear 3000 · SA-1 Edition — Password Generator";
         Width = 720; Height = 880;
         MinWidth = 560; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -246,6 +246,14 @@ public class MainWindow : Window
         panel.Children.Add(PairRow("Tires:", _p2Tires, "Armor:", _p2Armor));
         panel.Children.Add(PairRow("Boost:", _p2Boost, "Paint:", _p2Paint));
         panel.Children.Add(EquipRow(_p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "* Stored levels 6–7 (LV.7–LV.8) are only supported by the SA-1 edition (build with TG_SA1_PARTTABLE=1); the stock game reads past its 6-entry part tables.",
+            Foreground = InfoText,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        });
 
         // (the old stray "Special equipment (owned items)" header — which sat
         // here with no content below it — removed; each player's checkboxes
@@ -495,9 +503,11 @@ public class MainWindow : Window
 
     static ComboBox LevelCombo()
     {
-        var cb = new ComboBox { MinWidth = 76 };
+        var cb = new ComboBox { MinWidth = 112 };
         for (int i = 0; i <= GameLimits.MaxPartLevel; i++)
-            cb.Items.Add(i == 0 ? "0 (stock)" : $"{i} (LV.{i + 1})");
+            cb.Items.Add(i == 0 ? "0 (stock)"
+                : i >= 6 ? $"{i} (LV.{i + 1}) * SA-1 only"
+                : $"{i} (LV.{i + 1})");
         // Default to stored 0 = LV.1 stock, exactly the game's own new-game
         // struct ($83:8600 stores $00 in every part byte). Stored 0 DOES drive
         // and steer — it is the all-B password that misbehaves, not stock parts.
@@ -549,7 +559,7 @@ public class MainWindow : Window
         };
         var sub = new TextBlock
         {
-            Text = "RECOMPILATION PROJECT  ·  PASSWORD GENERATOR",
+            Text = "SA-1 EDITION  ·  PASSWORD GENERATOR",
             FontFamily = Display,
             FontSize = 12,
             Foreground = InfoText,

@@ -86,9 +86,11 @@ public static class Program
         Console.WriteLine("  --race N        raw race/progress index 0-63 written to $7E:0444");
         Console.WriteLine("  --credits N     money in real dollars 0-8,191,000 (stored as thousands;");
         Console.WriteLine("                  the game displays exactly what you type)");
-        Console.WriteLine("  --engine N      engine level 0-5      --gearbox N   0-5 (LV.1-LV.6)");
-        Console.WriteLine("  --tires N       tires level 0-5       --armor N     0-5");
-        Console.WriteLine("  --boost N       boost level 0-5 (LV.1-LV.6; 6-7 = 'unknown' in game)");
+        Console.WriteLine("  --engine N      engine level 0-7      --gearbox N   0-7 (LV.1-LV.8)");
+        Console.WriteLine("  --tires N       tires level 0-7       --armor N     0-7");
+        Console.WriteLine("  --boost N       boost level 0-7 (LV.1-LV.8)");
+        Console.WriteLine("  * Stored levels 6-7 (LV.7-LV.8) are only supported by the SA-1 edition");
+        Console.WriteLine("    build (TG_SA1_PARTTABLE=1); the stock game reads past its part tables.");
         Console.WriteLine("  --paint N       paint colour 1-7");
         Console.WriteLine("  --owned N       owned items bitmask (or 'all'/'none'): bit0 Jump, 1 Attractor,");
         Console.WriteLine("                  2 Warp, 3 Infra-red, 4 White out — the shop menu's own order");
@@ -312,6 +314,11 @@ public static class Program
  Console.WriteLine($"Players : {PlayersOf(st)} ({(PlayersOf(st) == 2 ? "2P split screen, $03DC bits 0+5" : PlayersOf(st) == 3 ? "1P Split, $03DC bit 0 (bit 5 clear)" : "$03DC bits 0+5 clear")})");
         int diff = st.Get(F("Difficulty"));
         Console.WriteLine($"Difficulty      : {(diff < DifficultyNames.Length ? DifficultyNames[diff] : $"out of range {diff}")} ($7E:03DC bits 8-9, raw mode ${GetMode(st):X3})");
+        bool sa1Only = new[] { "P1Engine", "P1Gearbox", "P1Tires", "P1Armor", "P1Boost",
+                               "P2Engine", "P2Gearbox", "P2Tires", "P2Armor", "P2Boost" }
+                           .Any(f => st.Get(F(f)) >= 6);
+        if (sa1Only)
+            Console.WriteLine("* Part levels 6-7 (LV.7-LV.8) require the SA-1 edition build (TG_SA1_PARTTABLE=1); the stock game reads past its 6-entry tables.");
         if (pw != null) Console.WriteLine();
     }
 

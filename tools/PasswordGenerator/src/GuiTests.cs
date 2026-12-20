@@ -76,10 +76,21 @@ public static class GuiTests
                 stageCombo.SelectedIndex.ToString());
 
             var levelCombos = combos.Where(c => c.Items.Count == GameLimits.MaxPartLevel + 1).ToList();
-            // Boost is a 3-bit level like the other parts (shop item 6, 6-entry
-            // table $86:DD4D), so there are 10 part-level combos, not 8.
-            Check("10 part-level combos present (P1+P2 x engine/gearbox/tires/armor/boost)",
-                levelCombos.Count == 10, levelCombos.Count.ToString());
+            // Boost is a 3-bit level like the other parts (shop item 6), so there
+            // are 10 part-level combos, not 8. Stored 6-7 (LV.7-LV.8) are marked
+            // "* SA-1 only".
+            Check("10 part-level combos present with 8 levels each (P1+P2 x engine/gearbox/tires/armor/boost)",
+                levelCombos.Count == 10 && levelCombos.All(c => c.Items.Count == 8),
+                levelCombos.Count.ToString());
+            Check("LV.7-LV.8 carry the SA-1-only * note",
+                levelCombos.All(c => (c.Items[6] as string)?.Contains("LV.7") == true
+                                  && (c.Items[6] as string)?.Contains("* SA-1 only") == true
+                                  && (c.Items[7] as string)?.Contains("LV.8") == true
+                                  && (c.Items[7] as string)?.Contains("* SA-1 only") == true),
+                levelCombos.Count > 0 ? string.Join('|', levelCombos[0].Items.Cast<object>()) : "");
+            Check("GUI shows the * SA-1 edition note near the part selectors",
+                win.GetLogicalDescendants().OfType<TextBlock>().Any(t =>
+                    (t.Text ?? "").Contains("* Stored levels 6") && (t.Text ?? "").Contains("SA-1 edition")));
             Check("all part levels default to stock LV.1 (stored 0 — the game's own new-game values)",
                 levelCombos.All(c => c.SelectedIndex == 0),
                 string.Join(',', levelCombos.Select(c => c.SelectedIndex)));
@@ -116,6 +127,20 @@ public static class GuiTests
                 win.GenInfoText.Contains("engine 0") && win.GenInfoText.Contains("gearbox 0")
                 && win.GenInfoText.Contains("tires 0") && win.GenInfoText.Contains("armor 0"),
                 win.GenInfoText.Replace("\n", " | "));
+
+            // ---- high part levels (SA-1 edition) ------------------------------
+            var engCombo = levelCombos[0];
+            engCombo.SelectedIndex = 7;   // stored 7 = LV.8, SA-1 edition only
+            win.DoGenerate();
+            WaitFor(() => win.PwText != "—");
+            var highState = PasswordCodec.Parse(win.PwText.Replace(" ", "")).State;
+            Check("GUI can generate a LV.8 (stored 7) part level",
+                highState.Get(FieldTable.All.First(f => f.Name == "P1Engine")) == 7,
+                highState.Get(FieldTable.All.First(f => f.Name == "P1Engine")).ToString());
+            Check("state summary notes the SA-1 edition requirement for levels 6-7",
+                win.GenInfoText.Contains("SA-1 edition") && win.GenInfoText.Contains("TG_SA1_PARTTABLE=1"),
+                win.GenInfoText.Replace("\n", " | "));
+            engCombo.SelectedIndex = 0;
 
             // ---- owned-items + boost actually encode (regression: a ticked
             // checkbox once failed to change the emitted password) -----------

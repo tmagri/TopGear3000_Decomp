@@ -64,7 +64,7 @@ public static class SelfTests
 
         // Because of the XOR key, all-B is NOT a zeroed save: zeros encode as
         // key & mask. Check a few decoded values against the ROM tables.
-        Check("all-B P1 engine == 6 (key $BE & 7 — above GameLimits, decode stays permissive)", p.State.Get(F("P1Engine")) == (0xBE & 7));
+        Check("all-B P1 engine == 6 (key $BE & 7 — now also a valid SA-1-edition level; decode stays permissive)", p.State.Get(F("P1Engine")) == (0xBE & 7));
         Check("all-B P1 credits == $0BDF (word key $ABDF & $1FFF — credits are money in thousands)",
             p.State.Get(F("P1Credits")) == (0xABDF & 0x1FFF));
         Check("all-B race == 1 (key $41 & $3F)", p.State.Get(F("Race")) == (0x41 & 0x3F));
@@ -304,17 +304,20 @@ public static class SelfTests
         try { new GameState().Set(F("P1Engine"), 8); } catch (ArgumentOutOfRangeException) { threw = true; }
         Check("engine level 8 is rejected at input", threw);
         threw = false;
+        try { new GameState().SetInput(F("P1Engine"), 8); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check("SetInput rejects engine 8 (3-bit field max 7)", threw);
+        threw = false;
         try { new GameState().SetInput(F("P1Engine"), 6); } catch (ArgumentOutOfRangeException) { threw = true; }
-        Check("SetInput rejects engine 6 (game max 5; 6+ reads past the stat table)", threw);
+        Check("SetInput accepts engine 6 (LV.7, SA-1 edition only)", !threw);
+        threw = false;
+        try { new GameState().SetInput(F("P1Boost"), 7); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check("SetInput accepts boost 7 (LV.8, SA-1 edition only)", !threw);
         threw = false;
         try { new GameState().SetInput(F("P1Paint"), 7); } catch (ArgumentOutOfRangeException) { threw = true; }
         Check("SetInput rejects paint 7 (paintshop has 7 colours, codes 0-6)", threw);
         threw = false;
-        try { new GameState().SetInput(F("P1Boost"), 6); } catch (ArgumentOutOfRangeException) { threw = true; }
-        Check("SetInput rejects boost level 6 (6-entry table $86:DD4D; 6+ shows 'unknown' in game)", threw);
-        threw = false;
         try { new GameState().SetInput(F("P1Engine"), 5); } catch (ArgumentOutOfRangeException) { threw = true; }
-        Check("SetInput accepts engine 5 (LV.6, top legal level)", !threw);
+        Check("SetInput accepts engine 5 (LV.6, stock top level)", !threw);
     }
 
     static void TestCheats()

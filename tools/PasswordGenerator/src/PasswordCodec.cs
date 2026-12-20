@@ -93,8 +93,9 @@ public static class FieldTable
         // Boost Jump Attractor Warp Infra-red White out (+ Posts Cool Crisp
         // Clear EXIT)" — one entry per RAM byte, in exactly the order
         // $0392..$039C. So Boost ($0397) is a 3-bit LEVEL like the other
-        // parts (6-entry table $86:DD4D, bank03 $E33F; 6/7 read past it =
-        // the in-game "unknown" display), and $0398..$039C are the five
+        // parts (stock 6-entry table $86:DD4D, bank03 $E33F; stored 6/7 are
+        // only valid in the SA-1 edition build with TG_SA1_PARTTABLE=1),
+        // and $0398..$039C are the five
         // OWNED special items: Jump, Attractor, Warp, Infra-red, White out.
         // The ROM's field table encodes $039B twice (two entries, same bit) —
         // that duplicated bit is the "unused" extra slot visible in-game.
@@ -107,11 +108,11 @@ public static class FieldTable
  new("ModeFlag0", 0x03DC, 0, 1, "Mode flag bit 0 — set WITH bit 5 = 2P ($021); set ALONE (bit 5 clear) = 1P Split; both clear = 1P full. PROVEN by the published Kraz-easy triple: full 0TDW 3FJ6 R3ZT MR16 356 ($000) vs split 0TDW 3FJ6 R3ZT MR16 546 ($001) vs 2P 0CDW M816 R3ZT MR16 90M ($021) — same head symbols, only these bits differ"),
  new("ModeFlag5", 0x03DC, 5, 1, "Mode flag bit 5 — the other half of the 2P flag (bits 0+5 = $021); every published 1P code, full AND split, leaves it clear"),
         new("Difficulty",    0x03DC, 8, 2,  "Game difficulty: 0=Easy, 1=Medium, 2=Hard (options strings $0A:CCA1; PROVEN by published codes — the 'Hard' Kraz code carries 2, the 'Medium' Zosma code 1; was once mislabelled 'race-mode bits')"),
-        new("P1Engine",      0x0393, 0, 3,  "P1 engine level 0-5 (LV.1-LV.6; indexes top-speed tables $86:DCE1/$DCED, bank03 $E2FB; display getter $00:9F0A)"),
-        new("P1Tires",       0x0394, 0, 3,  "P1 tires level 0-5 (LV.1-LV.6; 6-entry grip table $86:DD41, bank03 $E32F; display getter $00:9F0F)"),
-        new("P1Gearbox",     0x0395, 0, 3,  "P1 gearbox level 0-5 (LV.1-LV.6; indexes gear-ratio table $86:DAD9 via $021F, bank03 $E2DD; display getter $00:9F14)"),
-        new("P1Armor",       0x0396, 0, 3,  "P1 armor level 0-5 (LV.1-LV.6; tables $86:DD29/$DD35, bank03 $E311; display getter $00:9F19; shop menu lists Armor 5th, $00:B3B0)"),
-        new("P1Boost",       0x0397, 0, 3,  "P1 boost level 0-5 (LV.1-LV.6; 6-entry boost table $86:DD4D, bank03 $E33F/$E499 — the shop's 6th item; stored 6-7 read past the table and display as 'unknown' in-game)"),
+        new("P1Engine",      0x0393, 0, 3,  "P1 engine level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; indexes top-speed tables $86:DCE1/$DCED, bank03 $E2FB; display getter $00:9F0A)"),
+        new("P1Tires",       0x0394, 0, 3,  "P1 tires level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; grip table $86:DD41, bank03 $E32F; display getter $00:9F0F)"),
+        new("P1Gearbox",     0x0395, 0, 3,  "P1 gearbox level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; indexes gear-ratio table $86:DAD9 via $021F, bank03 $E2DD; display getter $00:9F14)"),
+        new("P1Armor",       0x0396, 0, 3,  "P1 armor level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; tables $86:DD29/$DD35, bank03 $E311; display getter $00:9F19; shop menu lists Armor 5th, $00:B3B0)"),
+        new("P1Boost",       0x0397, 0, 3,  "P1 boost level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; boost table $86:DD4D, bank03 $E33F/$E499 — the shop's 6th item; stock ROM reads past the table at 6-7)"),
         new("P1Jump",        0x0398, 0, 1,  "P1 owns Jump (shop item 7)"),
         new("P1Attract",     0x0399, 0, 1,  "P1 owns Attractor (shop item 8)"),
         new("P1Warp",        0x039A, 0, 1,  "P1 owns Warp (shop item 9)"),
@@ -127,11 +128,11 @@ public static class FieldTable
         // writes boost/w1/w2/w5 symmetrically on both sides). Same byte roles
         // as P1: paint, engine, tires, gearbox, armor, jump-item. ROM table
         // order preserved.
-        new("P2Engine",      0x03C2, 0, 3,  "P2 engine level 0-5 (game copies P1's $0393 here at 2P race start and may INC it, bank02 $A2AB-$A2C2)"),
-        new("P2Tires",       0x03C3, 0, 3,  "P2 tires level 0-5 (LV.1-LV.6)"),
-        new("P2Gearbox",     0x03C4, 0, 3,  "P2 gearbox level 0-5 (copied from P1's $0395, bank02 $A2B1)"),
-        new("P2Armor",       0x03C5, 0, 3,  "P2 armor level 0-5 (LV.1-LV.6)"),
-        new("P2Boost",       0x03C6, 0, 3,  "P2 boost level 0-5 (LV.1-LV.6; mirrors P1's $0397 at +$2F; 6-entry table $86:DD4D via bank03 $E499 — stored 6-7 display as 'unknown')"),
+        new("P2Engine",      0x03C2, 0, 3,  "P2 engine level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; game copies P1's $0393 here at 2P race start and may INC it, bank02 $A2AB-$A2C2)"),
+        new("P2Tires",       0x03C3, 0, 3,  "P2 tires level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *)"),
+        new("P2Gearbox",     0x03C4, 0, 3,  "P2 gearbox level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; copied from P1's $0395, bank02 $A2B1)"),
+        new("P2Armor",       0x03C5, 0, 3,  "P2 armor level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *)"),
+        new("P2Boost",       0x03C6, 0, 3,  "P2 boost level 0-7 (LV.1-LV.8; 6-7 = SA-1 edition only *; mirrors P1's $0397 at +$2F; table $86:DD4D via bank03 $E499)"),
         new("P2Jump",        0x03C7, 0, 1,  "P2 owns Jump (shop item 7)"),
         new("P2Attract",     0x03C8, 0, 1,  "P2 owns Attractor (shop item 8)"),
         new("P2Warp",        0x03C9, 0, 1,  "P2 owns Warp (shop item 9)"),
@@ -161,8 +162,10 @@ public static class FieldTable
 /// </summary>
 public static class GameLimits
 {
-    /// <summary>Part levels 0-5 display as LV.1-LV.6 (6-entry stat tables $86:DCE1+; boost table $86:DD4D too).</summary>
-    public const int MaxPartLevel = 5;
+    /// <summary>Part levels 0-7 display as LV.1-LV.8. Stored 6-7 (LV.7-LV.8) require the
+    /// SA-1 edition build with extended part tables (TG_SA1_PARTTABLE=1); the stock
+    /// ROM has 6-entry tables and reads past them for 6-7.</summary>
+    public const int MaxPartLevel = 7;
     /// <summary>Paint colours: 7 options in the paintshop (user-verified in game; 3-bit field).</summary>
     public const int MaxPaint = 6;
     /// <summary>Difficulty menu has exactly three entries: Easy / Medium / Hard ($0A:CCA1 strings).</summary>
