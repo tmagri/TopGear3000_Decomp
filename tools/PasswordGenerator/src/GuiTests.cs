@@ -9,6 +9,9 @@
 //     summary reports level-1 parts
 //   * DoDecode validates a generated password (green verdict) and rejects a
 //     tampered one (red verdict), and recognises a cheat keyword
+//   * the form is bidirectional: control changes re-encode the password live,
+//     a valid password (decode box or the editable password card) loads its
+//     state into the controls, an invalid one leaves the controls alone
 using System;
 using System.Linq;
 using Avalonia.Controls;
@@ -258,6 +261,70 @@ public static class GuiTests
  Check("switching back to 1P clears the mode bits",
  Program.PlayersOf(oneState) == 1
  && oneState.Get(FieldTable.All.First(f => f.Name == "ModeFlag0")) == 0);
+
+            // ---- bidirectional form --------------------------------------------
+            // Start from a known state through the load direction itself: the
+            // fresh-game password (every field zero) — earlier sections decode
+            // published codes, and a valid decode now loads into the form.
+            win._decodeBox.Text = PasswordCodec.GenerateMinimal(new GameState());
+            Check("loading the fresh-game password resets every control",
+                stageCombo.SelectedIndex == MainWindow.NewGameStage
+                && levelCombos[0].SelectedIndex == 0
+                && creditsBox.Text == "0"
+                && paintCombos[0].SelectedIndex == 0
+                && jumpBox.IsChecked != true,
+                $"stage={stageCombo.SelectedIndex} eng={levelCombos[0].SelectedIndex} credits={creditsBox.Text}");
+
+            // (a) controls -> password, live (no Generate press)
+            levelCombos[0].SelectedIndex = 5;
+            var livePw = win.PwText.Replace(" ", "");
+            Check("control change regenerates the password live (no button press)",
+                PasswordCodec.Parse(livePw).State.Get(FieldTable.All.First(f => f.Name == "P1Engine")) == 5,
+                livePw);
+
+            // (b) decode box loads a valid password into the controls
+            stageCombo.SelectedIndex = 7;              // System 7 · Miram -> race 24
+            creditsBox.Text = "123000";
+            jumpBox.IsChecked = true;
+            var loadedPw = win.PwText;                 // live output for this state
+            Check("the live password encodes exactly what was set",
+                PasswordCodec.Parse(loadedPw.Replace(" ", "")).State.Get(FieldTable.All.First(f => f.Name == "P1Credits")) == 123,
+                loadedPw);
+            win._decodeBox.Text = loadedPw;   // differs from what the box holds -> fires
+            win._decodeBox.Text = PasswordCodec.GenerateMinimal(new GameState());
+            Check("loading the fresh-game password resets the form",
+                stageCombo.SelectedIndex == MainWindow.NewGameStage
+                && levelCombos[0].SelectedIndex == 0
+                && creditsBox.Text == "0"
+                && jumpBox.IsChecked != true,
+                $"stage={stageCombo.SelectedIndex} eng={levelCombos[0].SelectedIndex} credits={creditsBox.Text} jump={jumpBox.IsChecked}");
+            win._decodeBox.Text = loadedPw;
+            Check("loading a password alters the combobox options to match it",
+                stageCombo.SelectedIndex == 7
+                && levelCombos[0].SelectedIndex == 5
+                && creditsBox.Text == "123000"
+                && jumpBox.IsChecked == true,
+                $"stage={stageCombo.SelectedIndex} eng={levelCombos[0].SelectedIndex} credits={creditsBox.Text} jump={jumpBox.IsChecked}");
+            Check("the password card re-encodes the loaded state",
+                win.PwText == loadedPw, $"{win.PwText} vs {loadedPw}");
+
+            // (c) editing the password card itself syncs the form
+            win._pwBox.Text = PasswordCodec.GenerateMinimal(new GameState());
+            Check("editing the password field syncs the form (valid only)",
+                stageCombo.SelectedIndex == MainWindow.NewGameStage && levelCombos[0].SelectedIndex == 0,
+                $"stage={stageCombo.SelectedIndex} eng={levelCombos[0].SelectedIndex}");
+
+            // (d) an INVALID edit leaves the controls untouched
+            levelCombos[0].SelectedIndex = 3;
+            var beforePw = win.PwText;
+            var tampered = beforePw.Replace(" ", "").ToCharArray();
+            tampered[0] = tampered[0] == 'B' ? 'C' : 'B';
+            win._pwBox.Text = new string(tampered);
+            Check("invalid password edit leaves the form unchanged",
+                levelCombos[0].SelectedIndex == 3 && win.PwText == new string(tampered)
+                && win.StatusText.Contains("checksum"),
+                $"eng={levelCombos[0].SelectedIndex} status={win.StatusText}");
+            levelCombos[0].SelectedIndex = 0;
 
             win.Close();
         }, default).Wait();

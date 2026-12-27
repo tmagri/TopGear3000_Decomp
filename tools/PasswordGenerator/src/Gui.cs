@@ -3,9 +3,14 @@
 // dark Fluent theme, mono-font output cards. All codec work is pure arithmetic
 // (microseconds), so everything stays on the UI thread — no cross-thread hazard.
 //
+// The form is BIDIRECTIONAL: any control change re-encodes the password live,
+// and a checksum-valid password (typed in the password card, pasted into the
+// decode box) loads its decoded state back into the controls.
+//
 //   Tg3kPassword            (no args)  → opens this window
 //   Tg3kPassword gui                   → same, explicitly
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Avalonia;
@@ -155,7 +160,10 @@ public class MainWindow : Window
                       _p2Warp = EquipCheck("Warp"), _p2Infra = EquipCheck("Infra-red"),
                       _p2White = EquipCheck("White out");
 
-    readonly TextBox _pwBox = new() { IsReadOnly = true, FontFamily = Mono, FontSize = 16 };
+    // Editable — the password card is the password->controls half of the
+    // bidirectional form: a checksum-valid password typed or pasted here
+    // loads its state into every generating control (TryLoadFromPassword).
+    internal readonly TextBox _pwBox = new() { FontFamily = Mono, FontSize = 16 };
     readonly TextBlock _genInfo = new() { FontFamily = Mono, FontSize = 12, Foreground = Ink, TextWrapping = TextWrapping.Wrap };
 
     internal readonly TextBox _decodeBox = new() { FontFamily = Mono, FontSize = 14, PlaceholderText = "paste a 19- or 21-character password (or a cheat keyword)" };
@@ -268,7 +276,7 @@ public class MainWindow : Window
         genRow.Children.Add(copyButton);
         panel.Children.Add(genRow);
 
-        panel.Children.Add(Card("Password", _pwBox));
+        panel.Children.Add(Card("Password — editable; a checksum-valid password loads into the form", _pwBox));
         _pwBox.Text = "—";
         panel.Children.Add(Card("State summary", _genInfo));
         _genInfo.Text = "";
@@ -280,6 +288,11 @@ public class MainWindow : Window
         var decodeButton = new Button { Content = "Decode", MinWidth = 120, Margin = new Thickness(0, 6, 0, 0) };
         decodeButton.Click += (_, _) => DoDecode();
         panel.Children.Add(decodeButton);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Decoding is live: a checksum-valid password is loaded straight into the form's controls.",
+            Foreground = InfoText, FontSize = 11, TextWrapping = TextWrapping.Wrap,
+        });
         panel.Children.Add(_decodeVerdict);
         panel.Children.Add(Card("Decoded state", _decodeInfo));
         _decodeInfo.Text = "";
@@ -301,80 +314,101 @@ public class MainWindow : Window
         panel.Children.Add(_status);
 
         Content = root;
+
+        // Bidirectional live sync: control changes rewrite the password, and a
+        // checksum-valid password rewrites the controls. Must come after every
+        // control's initial selection so construction does not churn events.
+        HookBidirectionalSync();
     }
 
-    // ---- generate ------------------------------------------------------------
-    internal void DoGenerate()
+    // ---- generate (controls -> password) -------------------------------------
+    internal void DoGenerate() => Regenerate();
+
+    /// <summary>Build the GameState the controls currently encode.</summary>
+    GameState StateFromControls()
+    {
+        var st = new GameState();
+        int stage = _stage.SelectedIndex;
+        switch (stage)
+        {
+            case NewGameStage:
+                break;   // all fields zero — the verified fresh-start password
+            case CustomStage:
+            {
+                int race = ParseInt(_raceBox.Text, "race index", 0, 63);
+                st.Set(F("Race"), race);
+                SetMode(st, _diff.SelectedIndex << 8);
+                break;
+            }
+            default:
+            {
+                int p = stage;   // 1..12 systems
+                st.Set(F("Race"), PlanetRace[p - 1]);
+                SetMode(st, _diff.SelectedIndex << 8);
+                break;
+            }
+        }
+
+        // Players (after the stage switch so it always wins): published
+        // barcodes — 1P full $000, 1P Split $001 (bit 0 set, bit 5 clear),
+        // 2P $021 (bits 0+5). Difficulty rides in the same word at bits 8-9.
+        SetMode(st, (_players.SelectedIndex switch { 1 => 0x01, 2 => 0x21, _ => 0x00 }) | (_diff.SelectedIndex << 8));
+
+        int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "money", 0, GameLimits.MaxCredits * 1000);
+        st.Set(F("P1Credits"), GameLimits.MoneyToCredits(credits));
+        int p2Credits = string.IsNullOrWhiteSpace(_p2Credits.Text) ? 0 : ParseInt(_p2Credits.Text, "P2 money", 0, GameLimits.MaxCredits * 1000);
+        st.Set(F("P2Credits"), GameLimits.MoneyToCredits(p2Credits));
+
+        st.SetInput(F("P1Engine"), _p1Engine.SelectedIndex);
+        st.SetInput(F("P1Gearbox"), _p1Gearbox.SelectedIndex);
+        st.SetInput(F("P1Tires"), _p1Tires.SelectedIndex);
+        st.SetInput(F("P1Armor"), _p1Armor.SelectedIndex);
+        st.SetInput(F("P1Boost"), _p1Boost.SelectedIndex);
+        st.SetInput(F("P1Paint"), _p1Paint.SelectedIndex);
+
+        st.SetInput(F("P2Engine"), _p2Engine.SelectedIndex);
+        st.SetInput(F("P2Gearbox"), _p2Gearbox.SelectedIndex);
+        st.SetInput(F("P2Tires"), _p2Tires.SelectedIndex);
+        st.SetInput(F("P2Armor"), _p2Armor.SelectedIndex);
+        st.SetInput(F("P2Boost"), _p2Boost.SelectedIndex);
+        st.SetInput(F("P2Paint"), _p2Paint.SelectedIndex);
+
+        // Owned-item bits, shop-menu order ($00:B371): Jump | Attractor |
+        // Warp | Infra-red | White out. RAM bytes: Jump=$0398, Attractor=
+        // $0399, Warp=$039A, Infra-red=$039C, White out=$039B (status
+        // drawer dispatch $00:9EEA; the ROM field table's duplicate $039B
+        // stream slot is shadowed by the White out one).
+        int p1Mask = (_p1Jump.IsChecked == true ? 1 : 0)
+                   | (_p1Attract.IsChecked == true ? 2 : 0)
+                   | (_p1Warp.IsChecked == true ? 4 : 0)
+                   | (_p1Infra.IsChecked == true ? 8 : 0)
+                   | (_p1White.IsChecked == true ? 16 : 0);
+        int p2Mask = (_p2Jump.IsChecked == true ? 1 : 0)
+                   | (_p2Attract.IsChecked == true ? 2 : 0)
+                   | (_p2Warp.IsChecked == true ? 4 : 0)
+                   | (_p2Infra.IsChecked == true ? 8 : 0)
+                   | (_p2White.IsChecked == true ? 16 : 0);
+        Program.ApplyOwned(st, Program.P1Owned, p1Mask);
+        Program.ApplyOwned(st, Program.P2Owned, p2Mask);
+        return st;
+    }
+
+    /// <summary>Controls -> password, live. Runs on every control change and
+    /// once at startup; the Generate button lands here too.</summary>
+    void Regenerate()
     {
         try
         {
-            var st = new GameState();
-            int stage = _stage.SelectedIndex;
-            switch (stage)
+            var st = StateFromControls();
+            bool saved = _syncing;
+            _syncing = true;
+            try
             {
-                case NewGameStage:
-                    break;   // all fields zero — the verified fresh-start password
-                case CustomStage:
-                {
-                    int race = ParseInt(_raceBox.Text, "race index", 0, 63);
-                    st.Set(F("Race"), race);
-                    SetMode(st, _diff.SelectedIndex << 8);
-                    break;
-                }
-                default:
-                {
-                    int p = stage;   // 1..12 systems
-                    st.Set(F("Race"), PlanetRace[p - 1]);
-                    SetMode(st, _diff.SelectedIndex << 8);
-                    break;
-                }
+                _pwBox.Text = PasswordCodec.GenerateMinimal(st);   // the game's own 19-char barcode form
+                _genInfo.Text = "Full 21-char form: " + PasswordCodec.Generate(st) + "\n" + Program.StateText(st);
             }
-
- // Players (after the stage switch so it always wins): published
- // barcodes — 1P full $000, 1P Split $001 (bit 0 set, bit 5 clear),
- // 2P $021 (bits 0+5). Difficulty rides in the same word at bits 8-9.
- SetMode(st, (_players.SelectedIndex switch { 1 => 0x01, 2 => 0x21, _ => 0x00 }) | (_diff.SelectedIndex << 8));
-
-            int credits = string.IsNullOrWhiteSpace(_credits.Text) ? 0 : ParseInt(_credits.Text, "money", 0, GameLimits.MaxCredits * 1000);
-            st.Set(F("P1Credits"), GameLimits.MoneyToCredits(credits));
-            int p2Credits = string.IsNullOrWhiteSpace(_p2Credits.Text) ? 0 : ParseInt(_p2Credits.Text, "P2 money", 0, GameLimits.MaxCredits * 1000);
-            st.Set(F("P2Credits"), GameLimits.MoneyToCredits(p2Credits));
-
-            st.SetInput(F("P1Engine"), _p1Engine.SelectedIndex);
-            st.SetInput(F("P1Gearbox"), _p1Gearbox.SelectedIndex);
-            st.SetInput(F("P1Tires"), _p1Tires.SelectedIndex);
-            st.SetInput(F("P1Armor"), _p1Armor.SelectedIndex);
-            st.SetInput(F("P1Boost"), _p1Boost.SelectedIndex);
-            st.SetInput(F("P1Paint"), _p1Paint.SelectedIndex);
-
-            st.SetInput(F("P2Engine"), _p2Engine.SelectedIndex);
-            st.SetInput(F("P2Gearbox"), _p2Gearbox.SelectedIndex);
-            st.SetInput(F("P2Tires"), _p2Tires.SelectedIndex);
-            st.SetInput(F("P2Armor"), _p2Armor.SelectedIndex);
-            st.SetInput(F("P2Boost"), _p2Boost.SelectedIndex);
-            st.SetInput(F("P2Paint"), _p2Paint.SelectedIndex);
-
-            // Owned-item bits, shop-menu order ($00:B371): Jump | Attractor |
-            // Warp | Infra-red | White out. RAM bytes: Jump=$0398, Attractor=
-            // $0399, Warp=$039A, Infra-red=$039C, White out=$039B (status
-            // drawer dispatch $00:9EEA; the ROM field table's duplicate $039B
-            // stream slot is shadowed by the White out one).
-            int p1Mask = (_p1Jump.IsChecked == true ? 1 : 0)
-                       | (_p1Attract.IsChecked == true ? 2 : 0)
-                       | (_p1Warp.IsChecked == true ? 4 : 0)
-                       | (_p1Infra.IsChecked == true ? 8 : 0)
-                       | (_p1White.IsChecked == true ? 16 : 0);
-            int p2Mask = (_p2Jump.IsChecked == true ? 1 : 0)
-                       | (_p2Attract.IsChecked == true ? 2 : 0)
-                       | (_p2Warp.IsChecked == true ? 4 : 0)
-                       | (_p2Infra.IsChecked == true ? 8 : 0)
-                       | (_p2White.IsChecked == true ? 16 : 0);
-            Program.ApplyOwned(st, Program.P1Owned, p1Mask);
-            Program.ApplyOwned(st, Program.P2Owned, p2Mask);
-
-            _pwBox.Text = PasswordCodec.GenerateMinimal(st);   // the game's own 19-char barcode form
-            _genInfo.Text = "Full 21-char form: " + PasswordCodec.Generate(st) + "\n" + Program.StateText(st);
-            _status.Text = "Password generated. Enter it on the game's password screen.";
+            finally { _syncing = saved; }
+            _status.Text = "Password updated from the controls (live sync).";
         }
         catch (Exception e)
         {
@@ -399,12 +433,19 @@ public class MainWindow : Window
         catch (Exception e) { _status.Text = "Copy failed: " + e.Message; }
     }
 
-    // ---- decode --------------------------------------------------------------
-    internal void DoDecode()
+    // ---- decode (password -> controls) ---------------------------------------
+    internal void DoDecode() => Decode(_decodeBox.Text ?? "", loud: true);
+
+    void DecodeLive()
     {
         string input = _decodeBox.Text ?? "";
-        if (string.IsNullOrWhiteSpace(input)) { _status.Text = "Type or paste a password first."; return; }
+        if (!string.IsNullOrWhiteSpace(input)) Decode(input, loud: false);
+    }
 
+    /// <summary>Decode the given text. A checksum-valid password is loaded
+    /// straight into the form's controls — the "load a password" direction.</summary>
+    void Decode(string input, bool loud)
+    {
         string? cheat = PasswordCodec.MatchCheat(input);
         if (cheat != null)
         {
@@ -415,27 +456,39 @@ public class MainWindow : Window
             return;
         }
 
+        string compact = new string(input.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (compact.Length < PasswordCodec.MinimalLength)
+        {
+            _decodeVerdict.IsVisible = false;
+            _decodeInfo.Text = "";
+            _status.Text = $"Password so far: {compact.Length}/{PasswordCodec.MinimalLength} characters.";
+            return;
+        }
+
         try
         {
             var p = PasswordCodec.Parse(input);
             if (p.ChecksumMatches)
             {
                 SetVerdict(GoodBg, GoodBorder, GoodText,
-                    $"✔  VALID — checksum ${p.StoredChecksum:X3} matches the computed ${p.ComputedChecksum:X3}");
+                    $"✔  VALID — checksum ${p.StoredChecksum:X3} matches the computed ${p.ComputedChecksum:X3} — form controls updated to match");
+                _decodeInfo.Text = Program.StateText(p.State);
+                string? warn = LoadStateIntoControls(p.State);
+                _status.Text = "Valid password decoded — the form controls now match it." + (warn != null ? " " + warn : "");
             }
             else
             {
                 SetVerdict(BadBg, BadBorder, BadText,
-                    $"✘  INVALID — stored checksum ${p.StoredChecksum:X3} but computed ${p.ComputedChecksum:X3} (the game would reject it)");
+                    $"✘  INVALID — stored checksum ${p.StoredChecksum:X3} but computed ${p.ComputedChecksum:X3} (the game would reject it; form left unchanged)");
+                _decodeInfo.Text = Program.StateText(p.State);
+                _status.Text = "Password decoded — checksum INVALID; the form was not changed.";
             }
-            _decodeInfo.Text = Program.StateText(p.State);
-            _status.Text = p.ChecksumMatches ? "Password decoded (valid)." : "Password decoded — checksum INVALID.";
         }
         catch (Exception e)
         {
             SetVerdict(BadBg, BadBorder, BadText, "✘  Not a valid password: " + e.Message);
             _decodeInfo.Text = "";
-            _status.Text = "Decode failed: " + e.Message;
+            _status.Text = (loud ? "Decode failed: " : "Decode: ") + e.Message;
         }
     }
 
@@ -446,6 +499,153 @@ public class MainWindow : Window
         _decodeVerdict.BorderBrush = border;
         _decodeVerdictText.Foreground = fg;
         _decodeVerdictText.Text = text;
+    }
+
+    // ---- bidirectional sync ----------------------------------------------------
+    // Guard flag: while the form programs itself (loading a decoded password,
+    // rewriting the password card) the change handlers below must not fire,
+    // or loading a password would immediately re-encode and fight itself.
+    bool _syncing;
+
+    /// <summary>Wire both directions: any control change re-encodes the
+    /// password; a checksum-valid password (edited in the password card or
+    /// pasted into the decode box) rewrites the controls.</summary>
+    void HookBidirectionalSync()
+    {
+        _stage.SelectionChanged += OnControlChanged;
+        _players.SelectionChanged += OnControlChanged;
+        _diff.SelectionChanged += OnControlChanged;
+        foreach (var cb in new[] { _p1Engine, _p1Gearbox, _p1Tires, _p1Armor, _p1Boost, _p1Paint,
+                                   _p2Engine, _p2Gearbox, _p2Tires, _p2Armor, _p2Boost, _p2Paint })
+            cb.SelectionChanged += OnControlChanged;
+        foreach (var cb in new[] { _p1Jump, _p1Attract, _p1Warp, _p1Infra, _p1White,
+                                   _p2Jump, _p2Attract, _p2Warp, _p2Infra, _p2White })
+            cb.PropertyChanged += (_, e) => { if (e.Property == CheckBox.IsCheckedProperty) OnControlChanged(cb, e); };
+        _credits.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) OnControlChanged(_credits, e); };
+        _p2Credits.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) OnControlChanged(_p2Credits, e); };
+        _raceBox.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) OnControlChanged(_raceBox, e); };
+
+        // password -> controls (the other direction). Watch the Text property
+        // itself rather than the TextChanged event: Avalonia 12 raises
+        // TextChanged from the text presenter, so an assignment to .Text (test,
+        // paste helper) never raises it, while the property change always does.
+        _pwBox.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty && !_syncing) TryLoadFromPassword(); };
+        _decodeBox.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty && !_syncing) DecodeLive(); };
+
+        // The password starts live: the default state's barcode, not a dash.
+        Regenerate();
+    }
+
+    void OnControlChanged(object? sender, EventArgs e)
+    {
+        if (!_syncing) Regenerate();
+    }
+
+    /// <summary>The password card was edited: if it parses with a matching
+    /// checksum, load its state into the controls; otherwise report it and
+    /// leave the controls untouched.</summary>
+    void TryLoadFromPassword()
+    {
+        string raw = _pwBox.Text ?? "";
+        string compact = new string(raw.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (compact.Length == 0 || compact == "—") return;
+        if (compact.Length < PasswordCodec.MinimalLength)
+        {
+            _status.Text = $"Editing password: {compact.Length}/{PasswordCodec.MinimalLength} characters (the checksum runs once it is complete).";
+            return;
+        }
+        try
+        {
+            var p = PasswordCodec.Parse(raw);
+            if (!p.ChecksumMatches)
+            {
+                _status.Text = $"Edited password rejected — checksum stored ${p.StoredChecksum:X3} vs computed ${p.ComputedChecksum:X3}; controls unchanged.";
+                return;
+            }
+            string? warn = LoadStateIntoControls(p.State);
+            _status.Text = "Password loaded — the form controls now match it." + (warn != null ? " " + warn : "");
+        }
+        catch (Exception e)
+        {
+            _status.Text = "Edited password: " + e.Message;
+        }
+    }
+
+    /// <summary>Push a decoded state into every generating control — the
+    /// "load a password" direction: stage, players, difficulty, race index,
+    /// credits, part levels, paint, owned items — then regenerate so both
+    /// sides agree. Returns null, or a warnings line for values the form
+    /// cannot represent (difficulty 3, stored paint 7, mode bit 5 without
+    /// bit 0) — those are clamped so the regenerated password stays game-legal.</summary>
+    string? LoadStateIntoControls(GameState st)
+    {
+        var warnings = new List<string>();
+        _syncing = true;
+        try
+        {
+            // Stage: fresh game (every field zero) > named system whose first
+            // race matches $7E:0444 (PlanetRace) > custom race index.
+            int race = st.Get(F("Race"));
+            int stageIdx = CustomStage;
+            if (FieldTable.All.All(f => st.Get(f) == 0)) stageIdx = NewGameStage;
+            else
+            {
+                for (int p = 1; p <= PlanetNames.Length; p++)
+                    if (PlanetRace[p - 1] == race) { stageIdx = p; break; }
+            }
+            _stage.SelectedIndex = stageIdx;
+            _raceRow.IsVisible = stageIdx == CustomStage;
+            if (stageIdx == CustomStage)
+                _raceBox.Text = race.ToString(CultureInfo.InvariantCulture);
+
+            // Published barcodes: bits 0+5 = 2P (combo index 2), bit 0 alone =
+            // 1P Split (index 1), both clear = 1P full (index 0).
+            int players = Program.PlayersOf(st);
+            _players.SelectedIndex = players switch { 2 => 2, 3 => 1, _ => 0 };
+            if (st.Get(F("ModeFlag5")) != 0 && st.Get(F("ModeFlag0")) == 0)
+                warnings.Add("mode bit 5 set without bit 0 is not representable — the form shows 1 player");
+
+            int diff = st.Get(F("Difficulty"));
+            if (diff <= GameLimits.MaxDifficulty) _diff.SelectedIndex = diff;
+            else { _diff.SelectedIndex = 0; warnings.Add($"difficulty {diff} is outside Easy/Medium/Hard — the form shows Easy"); }
+
+            _credits.Text = GameLimits.CreditsToMoney(st.Get(F("P1Credits"))).ToString(CultureInfo.InvariantCulture);
+            _p2Credits.Text = GameLimits.CreditsToMoney(st.Get(F("P2Credits"))).ToString(CultureInfo.InvariantCulture);
+
+            _p1Engine.SelectedIndex = st.Get(F("P1Engine"));
+            _p1Gearbox.SelectedIndex = st.Get(F("P1Gearbox"));
+            _p1Tires.SelectedIndex = st.Get(F("P1Tires"));
+            _p1Armor.SelectedIndex = st.Get(F("P1Armor"));
+            _p1Boost.SelectedIndex = st.Get(F("P1Boost"));
+            _p2Engine.SelectedIndex = st.Get(F("P2Engine"));
+            _p2Gearbox.SelectedIndex = st.Get(F("P2Gearbox"));
+            _p2Tires.SelectedIndex = st.Get(F("P2Tires"));
+            _p2Armor.SelectedIndex = st.Get(F("P2Armor"));
+            _p2Boost.SelectedIndex = st.Get(F("P2Boost"));
+
+            int p1Paint = st.Get(F("P1Paint"));
+            if (p1Paint <= GameLimits.MaxPaint) _p1Paint.SelectedIndex = p1Paint;
+            else { _p1Paint.SelectedIndex = GameLimits.MaxPaint; warnings.Add($"P1 paint {p1Paint + 1} is outside 1-7 — the form shows 7"); }
+            int p2Paint = st.Get(F("P2Paint"));
+            if (p2Paint <= GameLimits.MaxPaint) _p2Paint.SelectedIndex = p2Paint;
+            else { _p2Paint.SelectedIndex = GameLimits.MaxPaint; warnings.Add($"P2 paint {p2Paint + 1} is outside 1-7 — the form shows 7"); }
+
+            _p1Jump.IsChecked = st.Get(F("P1Jump")) != 0;
+            _p1Attract.IsChecked = st.Get(F("P1Attract")) != 0;
+            _p1Warp.IsChecked = st.Get(F("P1Warp")) != 0;
+            _p1Infra.IsChecked = st.Get(F("P1Infra")) != 0;
+            _p1White.IsChecked = st.Get(F("P1White")) != 0;
+            _p2Jump.IsChecked = st.Get(F("P2Jump")) != 0;
+            _p2Attract.IsChecked = st.Get(F("P2Attract")) != 0;
+            _p2Warp.IsChecked = st.Get(F("P2Warp")) != 0;
+            _p2Infra.IsChecked = st.Get(F("P2Infra")) != 0;
+            _p2White.IsChecked = st.Get(F("P2White")) != 0;
+        }
+        finally { _syncing = false; }
+
+        UpdateP2Enabled();
+        Regenerate();
+        return warnings.Count == 0 ? null : "Warnings: " + string.Join("; ", warnings) + ".";
     }
 
     // ---- small builders ------------------------------------------------------
@@ -494,7 +694,9 @@ public class MainWindow : Window
 
     static int ParseInt(string? s, string what, int min, int max)
     {
-        if (!int.TryParse((s ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+        // AllowThousands so money pasted with separators ("2,000,000") parses too.
+        if (!int.TryParse((s ?? "").Trim(), NumberStyles.Integer | NumberStyles.AllowThousands,
+                          CultureInfo.InvariantCulture, out int v))
             throw new FormatException(what + " must be a whole number");
         if (v < min || v > max)
             throw new FormatException($"{what} must be {min}-{max}");
