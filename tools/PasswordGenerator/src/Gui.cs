@@ -267,12 +267,12 @@ public class MainWindow : Window
         // here with no content below it — removed; each player's checkboxes
         // live under their own section)
 
+        // No "Generate password" button: every control change re-encodes the
+        // password live (HookBidirectionalSync -> Regenerate), so a manual
+        // generate click would be redundant. Only Copy remains.
         var genRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
-        var genButton = new Button { Content = "Generate password", MinWidth = 160 };
         var copyButton = new Button { Content = "Copy" };
-        genButton.Click += (_, _) => DoGenerate();
         copyButton.Click += (_, _) => DoCopy();
-        genRow.Children.Add(genButton);
         genRow.Children.Add(copyButton);
         panel.Children.Add(genRow);
 
@@ -394,7 +394,8 @@ public class MainWindow : Window
     }
 
     /// <summary>Controls -> password, live. Runs on every control change and
-    /// once at startup; the Generate button lands here too.</summary>
+    /// once at startup (there is no Generate button — DoGenerate() is kept
+    /// only as the headless test's entry point).</summary>
     void Regenerate()
     {
         try
